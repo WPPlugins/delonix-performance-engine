@@ -1,0 +1,13 @@
+Delonix Performance Engine bundled visual assets
+
+All bundled visual assets listed below are original Delonix artwork, licensed under the GNU General Public License v2 or later (same as the plugin).
+
+Files:
+- assets/delonix-pe-icon.svg, assets/delonix-pe-menu.svg: the Delonix Performance Engine product mark ("PE", each letter leaving fading copies of its stem behind it to suggest speed), made for this plugin. The same artwork is inlined in includes/class-delonixpe-admin.php (DELONIXPE_Admin::mark_group()) and assets/admin-menu.css.
+- assets/security-agent-logo.webp: the Delonix Security Agent logo, from delonix.biz (Delonix product artwork), shown on the dashboard promo card.
+- assets/admin-menu.css
+
+Third-party icons:
+- Admin interface icons (navigation, cards, buttons and links) are from Lucide (https://lucide.dev), lucide-static 1.72.0, ISC license (some icons derived from Feather, MIT license). They are inlined as SVG paths in DELONIXPE_Admin::icon() in includes/class-delonixpe-admin.php. The full license text ships in assets/LUCIDE-LICENSE.txt. Both licenses allow commercial use, modification and redistribution as long as the notice is kept.
+
+No icon font, image CDN, or remote admin asset is loaded by the admin interface.
