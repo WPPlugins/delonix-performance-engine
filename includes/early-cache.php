@@ -131,16 +131,17 @@ if ( ! function_exists( 'delonixpe_early_cache_serve' ) ) {
         // A cached 404 keeps its status: serving it as 200 would tell crawlers the
         // missing URL exists, and indexing soft 404s is exactly what this must not cause.
         $status = isset($meta['status']) ? (int) $meta['status'] : 200;
+        $encoding = isset($snapshot['encoding']) ? (string) $snapshot['encoding'] : '';
         if (!headers_sent()) {
             if ($status !== 200) { http_response_code($status); }
             header('Content-Type: text/html; charset=UTF-8');
-            delonixpe_send_page_cache_validators($meta, $fresh ? 'HIT-EARLY' : 'STALE', $now);
-            if ($status === 200 && delonixpe_if_none_match(delonixpe_representation_etag($meta))) {
+            delonixpe_send_page_cache_validators($meta, $fresh ? 'HIT-EARLY' : 'STALE', $now, $encoding);
+            if ($status === 200 && delonixpe_if_none_match(delonixpe_representation_etag($meta, $encoding))) {
                 http_response_code(304);
                 exit;
             }
+            if ($encoding !== '') { header('Content-Encoding: ' . $encoding); }
         }
-        if ($snapshot['encoding'] !== '') { header('Content-Encoding: ' . $snapshot['encoding']); }
         if ($method === 'GET') { echo $snapshot['body']; } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the complete HTML document WordPress rendered; escaping it would break the page.
         exit;
     }

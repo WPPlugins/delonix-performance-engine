@@ -165,6 +165,7 @@ class DELONIXPE_Warmer {
             'headers'     => array(
                 'X-DelonixPE-Warmup' => '1',
                 'X-DelonixPE-Device' => $device,
+                'Sec-CH-UA-Mobile'   => ( 'mobile' === $device ) ? '?1' : '?0',
                 'User-Agent'         => $user_agent,
             ),
             'user-agent'  => $user_agent,
@@ -233,8 +234,10 @@ class DELONIXPE_Warmer {
             return array_values(array_unique($urls));
         }
         $limit = min(20, max(1, (int) DELONIXPE_Settings::get('warmup_limit', 20)));
+        $types = function_exists('get_post_types') ? array_values(array_diff(get_post_types(array('public' => true), 'names'), array('attachment'))) : array('post', 'page');
+        if (!$types) { $types = array('post', 'page'); }
         $ids   = get_posts(array(
-            'post_type'     => 'any',
+            'post_type'     => $types,
             'post_status'   => 'publish',
             'numberposts'   => $limit,
             'orderby'       => 'modified',

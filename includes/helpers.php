@@ -117,6 +117,35 @@ function delonixpe_clean_uri( $value ) {
     return (string) preg_replace_callback( '/[^\x21-\x7E]|["<>\\\\]/', static function ( $m ) { return rawurlencode( $m[0] ); }, (string) $value );
 }
 
+/**
+ * Sanitize a URL path or pattern without stripping valid %XX percent-encoded
+ * octets (which sanitize_text_field() removes, breaking Persian/non-ASCII URLs).
+ */
+function delonixpe_sanitize_url_path( $value ) {
+    if ( ! is_scalar( $value ) ) { return ''; }
+    $str = (string) $value;
+    if ( function_exists( 'wp_check_invalid_utf8' ) ) {
+        $str = wp_check_invalid_utf8( $str );
+    }
+    $str = function_exists( 'wp_strip_all_tags' ) ? wp_strip_all_tags( $str ) : strip_tags( $str );
+    $str = (string) preg_replace( '/[\x00-\x1F\x7F]+/', '', $str );
+    return trim( $str );
+}
+
+/**
+ * Sanitize multi-line text while preserving %XX percent-encoded URL octets.
+ */
+function delonixpe_sanitize_textarea_preserve_percent( $value ) {
+    if ( ! is_scalar( $value ) ) { return ''; }
+    $str = (string) $value;
+    if ( function_exists( 'wp_check_invalid_utf8' ) ) {
+        $str = wp_check_invalid_utf8( $str );
+    }
+    $str = function_exists( 'wp_strip_all_tags' ) ? wp_strip_all_tags( $str ) : strip_tags( $str );
+    $str = (string) preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/', '', $str );
+    return trim( $str );
+}
+
 /** One $_SERVER value, sanitized; '' when it is absent. */
 function delonixpe_server_text( $key, $sanitizer = 'delonixpe_clean_text' ) {
     if ( ! isset( $_SERVER[ $key ] ) || ! is_scalar( $_SERVER[ $key ] ) ) { return ''; }
@@ -411,27 +440,35 @@ function delonixpe_cache_entry_base( $pages_dir, $id ) {
  */
 function delonixpe_url_matches_any( $path, $query, $patterns ) {
     $path = (string) $path;
+    $path_decoded = rawurldecode( $path );
     $full = $query !== '' && $query !== null ? $path . '?' . $query : $path;
+    $full_decoded = $query !== '' && $query !== null ? $path_decoded . '?' . $query : $path_decoded;
     foreach ( (array) $patterns as $pattern ) {
         $pattern = trim( (string) $pattern );
         if ( $pattern === '' || $pattern === '/' ) { continue; }
         $has_query = false !== strpos( $pattern, '?' );
         if ( $pattern[0] !== '/' && $pattern[0] !== '(' ) { $pattern = '/' . $pattern; }
+        $pattern_decoded = rawurldecode( $pattern );
         $subject = $has_query ? $full : $path;
+        $subject_decoded = $has_query ? $full_decoded : $path_decoded;
         if ( false === strpos( $pattern, '*' ) ) {
             // Query patterns match anywhere in the query; path patterns are prefixes.
             if ( $has_query ) {
                 $needle = substr( $pattern, strpos( $pattern, '?' ) + 1 );
                 $prefix = substr( $pattern, 0, strpos( $pattern, '?' ) );
-                if ( ( $prefix === '/' || $prefix === '' || 0 === strpos( $path, $prefix ) ) && $needle !== '' && false !== strpos( '&' . (string) $query, '&' . ltrim( $needle, '&' ) ) ) { return true; }
+                $prefix_decoded = rawurldecode( $prefix );
+                $prefix_ok = ( $prefix === '/' || $prefix === '' || 0 === strpos( $path, $prefix ) || 0 === strpos( $path_decoded, $prefix_decoded ) );
+                if ( $prefix_ok && $needle !== '' && false !== strpos( '&' . (string) $query, '&' . ltrim( $needle, '&' ) ) ) { return true; }
                 continue;
             }
-            if ( 0 === strpos( $subject, $pattern ) ) { return true; }
+            if ( 0 === strpos( $subject, $pattern ) || 0 === strpos( $subject_decoded, $pattern_decoded ) ) { return true; }
             continue;
         }
-        $parts = preg_split( '/\(\.\*\)|\.\*|\*/', $pattern );
-        $regex = '#^' . implode( '.*', array_map( static function ( $part ) { return preg_quote( $part, '#' ); }, $parts ) ) . '#i';
-        if ( preg_match( $regex, $subject ) ) { return true; }
+        foreach ( array_unique( array( array( $pattern, $subject ), array( $pattern_decoded, $subject_decoded ) ), SORT_REGULAR ) as $pair ) {
+            $parts = preg_split( '/\(\.\*\)|\.\*|\*/', $pair[0] );
+            $regex = '#^' . implode( '.*', array_map( static function ( $part ) { return preg_quote( $part, '#' ); }, $parts ) ) . '#i';
+            if ( preg_match( $regex, $pair[1] ) ) { return true; }
+        }
     }
     return false;
 }
@@ -457,7 +494,11 @@ function delonixpe_ip_in_cidr( $ip, $cidr ) {
     $net_bin = inet_pton( $net );
     if ( false === $ip_bin || false === $net_bin || strlen( $ip_bin ) !== strlen( $net_bin ) ) { return false; }
     if ( ! isset( $parts[1] ) ) { return $ip_bin === $net_bin; }
-    $bits = (int) $parts[1];
+    $bits_raw = trim( $parts[1] );
+    if ( ! ctype_digit( $bits_raw ) ) { return false; }
+    $bits = (int) $bits_raw;
+    $max_bits = strlen( $ip_bin ) * 8;
+    if ( $bits < 0 || $bits > $max_bits ) { return false; }
     $bytes = (int) floor( $bits / 8 );
     if ( $bytes > 0 && substr( $ip_bin, 0, $bytes ) !== substr( $net_bin, 0, $bytes ) ) { return false; }
     $rest = $bits % 8;
@@ -704,7 +745,10 @@ function delonixpe_control_open($name) {
 
 function delonixpe_cache_transaction($callback, $invalidate = false) {
     static $depth = 0;
-    if ($depth) { return $callback(); }
+    if ($depth) {
+        if ($invalidate && !delonixpe_atomic_write(delonixpe_control_dir() . '/epoch', bin2hex(random_bytes(16)))) { return false; }
+        return $callback();
+    }
     $fh = delonixpe_control_open('publication.lock');
     if (!$fh || !flock($fh, LOCK_EX)) { if ($fh) { fclose($fh); } return false; }
     $depth++;
@@ -740,6 +784,35 @@ function delonixpe_release_regen_lock($lock) {
     fclose($owned[0]);
 }
 
+/**
+ * RFC 9110 Accept-Encoding check honoring quality values (q=0 explicitly rejects).
+ */
+function delonixpe_accepts_encoding($accept, $encoding) {
+    $accept = strtolower(trim((string) $accept));
+    $encoding = strtolower(trim((string) $encoding));
+    if ($accept === '' || $encoding === '') { return false; }
+    $wildcard_q = null;
+    foreach (explode(',', $accept) as $part) {
+        $segments = array_map('trim', explode(';', $part));
+        $token = isset($segments[0]) ? $segments[0] : '';
+        if ($token === '') { continue; }
+        $q = 1.0;
+        for ($i = 1, $n = count($segments); $i < $n; $i++) {
+            if (preg_match('/^q\s*=\s*([0-9]+(?:\.[0-9]+)?)$/', $segments[$i], $m)) {
+                $q = (float) $m[1];
+                break;
+            }
+        }
+        if ($token === $encoding) {
+            return $q > 0.0;
+        }
+        if ($token === '*') {
+            $wildcard_q = $q;
+        }
+    }
+    return null !== $wildcard_q && $wildcard_q > 0.0;
+}
+
 // Copy one complete representation while publication/deletion is excluded.
 // The response owns its bytes, so purging after this point cannot truncate it.
 function delonixpe_cache_snapshot($base) {
@@ -752,7 +825,7 @@ function delonixpe_cache_snapshot($base) {
         $accept = delonixpe_php_compresses_output() ? '' : delonixpe_request_accept_encoding();
         $encoding = ''; $file = $base . '.html';
         foreach (array('br' => '.br', 'gzip' => '.gz') as $enc => $suffix) {
-            if (strpos($accept, $enc) !== false && is_file($file . $suffix)) { $encoding = $enc; $file .= $suffix; break; }
+            if (delonixpe_accepts_encoding($accept, $enc) && is_file($file . $suffix)) { $encoding = $enc; $file .= $suffix; break; }
         }
         $body = delonixpe_read($file);
         if ($body === false || ($encoding === '' && strlen($body) !== (int) delonixpe_array_get($meta, 'bytes', -1))) { return false; }
@@ -765,13 +838,19 @@ function delonixpe_cache_snapshot($base) {
  * representations, so RFC 9110 requires distinct entity-tags. Sending one tag for
  * all three lets a shared cache pair a 304 with a stored body in an encoding the
  * client never negotiated, which arrives as binary garbage.
+ *
+ * When $encoding is passed from the selected snapshot, the tag reflects the exact
+ * representation being served rather than guessing from Accept-Encoding alone.
  */
-function delonixpe_representation_etag( $meta ) {
+function delonixpe_representation_etag( $meta, $encoding = null ) {
     $etag = (string) delonixpe_array_get( is_array( $meta ) ? $meta : array(), 'etag', '' );
     if ( $etag === '' ) { return ''; }
-    // When PHP compresses the output, the stored .br/.gz bodies are not what is sent.
-    $accept = delonixpe_php_compresses_output() ? '' : delonixpe_request_accept_encoding();
-    $suffix = ( strpos( $accept, 'br' ) !== false ) ? '-br' : ( ( strpos( $accept, 'gzip' ) !== false ) ? '-gz' : '' );
+    if ( null === $encoding ) {
+        // When PHP compresses the output, the stored .br/.gz bodies are not what is sent.
+        $accept = delonixpe_php_compresses_output() ? '' : delonixpe_request_accept_encoding();
+        $encoding = delonixpe_accepts_encoding( $accept, 'br' ) ? 'br' : ( delonixpe_accepts_encoding( $accept, 'gzip' ) ? 'gzip' : '' );
+    }
+    $suffix = ( 'br' === $encoding ) ? '-br' : ( ( 'gzip' === $encoding ) ? '-gz' : '' );
     return $suffix === '' ? $etag : rtrim( $etag, '"' ) . $suffix . '"';
 }
 
@@ -810,7 +889,7 @@ function delonixpe_php_compresses_output() {
     return false;
 }
 
-function delonixpe_send_page_cache_validators( $meta, $cache_status, $now = null ) {
+function delonixpe_send_page_cache_validators( $meta, $cache_status, $now = null, $encoding = null ) {
     if ( headers_sent() ) { return; }
     $meta = is_array( $meta ) ? $meta : array();
     $now  = $now === null ? time() : (int) $now;
@@ -821,7 +900,7 @@ function delonixpe_send_page_cache_validators( $meta, $cache_status, $now = null
         (int) delonixpe_array_get( $meta, 'stale_until', 0 ),
         $now
     ) );
-    $etag = delonixpe_representation_etag( $meta );
+    $etag = delonixpe_representation_etag( $meta, $encoding );
     if ( $etag !== '' ) { header( 'ETag: ' . $etag, true ); }
     if ( $cache_status !== '' ) {
         header( 'Server-Timing: delonixpe;desc="' . preg_replace( '/[^A-Z0-9; _-]/i', '', $cache_status ) . '"', false );
@@ -1326,22 +1405,41 @@ function delonixpe_client_ip() {
     $header = DELONIXPE_Settings::sanitize_proxy_header( DELONIXPE_Settings::get( 'trusted_proxy_header', '' ) );
     if ( ! $header ) { return $remote; }
 
-    // When edge addresses are listed, anything else claiming to be the proxy is
-    // just a visitor sending a header, and must not be believed.
+    // When edge addresses or CIDR ranges are listed, anything else claiming to
+    // be the proxy is just a visitor sending a header, and must not be believed.
     $trusted = (array) DELONIXPE_Settings::get( 'trusted_proxy_ips', array() );
     $trusted = array_filter( array_map( 'trim', $trusted ), 'strlen' );
-    if ( $trusted && ! in_array( $remote, $trusted, true ) ) { return $remote; }
+    if ( $trusted && ! delonixpe_ip_in_ranges( $remote, $trusted ) ) { return $remote; }
 
     $key = 'HTTP_' . $header;
     $raw = delonixpe_server_text( $key );
     if ( '' === $raw ) { return $remote; }
 
-    // X-Forwarded-For is "client, proxy1, proxy2"; the client sits leftmost.
-    $candidate = trim( explode( ',', $raw )[0] );
-    // Strip an optional port so "1.2.3.4:5678" and "[::1]:443" still validate.
-    if ( substr_count( $candidate, ':' ) === 1 ) { $candidate = strstr( $candidate, ':', true ); }
-    $candidate = trim( $candidate, '[]' );
+    $strip_port = static function ( $value ) {
+        $value = trim( (string) $value );
+        if ( preg_match( '/^\[([^\]]+)\](?::\d+)?$/', $value, $m ) ) {
+            return $m[1];
+        }
+        if ( substr_count( $value, ':' ) === 1 ) {
+            return strstr( $value, ':', true );
+        }
+        return trim( $value, '[]' );
+    };
 
+    $hops = array_values( array_filter( array_map( $strip_port, explode( ',', $raw ) ), 'strlen' ) );
+    if ( ! $hops ) { return $remote; }
+
+    if ( 'X_FORWARDED_FOR' === $header && $trusted ) {
+        // Walk right-to-left skipping trusted proxies so a spoofed leftmost
+        // X-Forwarded-For entry cannot override the real client address.
+        foreach ( array_reverse( $hops ) as $hop ) {
+            if ( ! filter_var( $hop, FILTER_VALIDATE_IP ) ) { return $remote; }
+            if ( ! delonixpe_ip_in_ranges( $hop, $trusted ) ) { return $hop; }
+        }
+        return filter_var( $hops[0], FILTER_VALIDATE_IP ) ? $hops[0] : $remote;
+    }
+
+    $candidate = $hops[0];
     return filter_var( $candidate, FILTER_VALIDATE_IP ) ? $candidate : $remote;
 }
 
@@ -1486,6 +1584,14 @@ function delonixpe_minify_css( $css ) {
     $css = $out;
 
     $css = preg_replace( '#/\\*(?!\\!)(.*?)\\*/#s', '', $css );
+    // Preserve CSS custom-property space toggles (e.g. "--flag: ;") whose single
+    // space value is semantically distinct from an empty/invalid declaration.
+    $css = preg_replace_callback( '/(?<=[{;])(\s*--[\w-]+\s*:\s+)(?=[;}])/', static function ( $m ) use ( &$preserve ) {
+        $prop = trim( preg_replace( '/\s+/', '', substr( $m[1], 0, strpos( $m[1], ':' ) ) ) );
+        $key = '%%DPECSS' . count( $preserve ) . '%%';
+        $preserve[ $key ] = $prop . ': ';
+        return $key;
+    }, $css );
     $css = preg_replace( '/\\s+/', ' ', $css );
     $css = preg_replace( '/\\s*([{};,>])\\s*/', '$1', $css );
     // Only the space after ":" can go. The space before it is the descendant
@@ -1513,8 +1619,15 @@ function delonixpe_minify_css( $css ) {
         return '#' . $m[1] . $m[2] . $m[3];
     }, $css );
 
-    // Empty rule bodies left behind by earlier stripping passes.
-    $css = preg_replace( '/[^{}]+\{\}/', '', $css );
+    // Empty rule bodies left behind by earlier stripping passes, while keeping
+    // @keyframes stops ("0%{}", "from{}", "to{}") intact.
+    $css = preg_replace_callback( '/([^{}@;]+)\{\}/', static function ( $m ) {
+        $sel = trim( $m[1] );
+        if ( preg_match( '/^(?:from|to|\d+(?:\.\d+)?%)(?:\s*,\s*(?:from|to|\d+(?:\.\d+)?%))*$/i', $sel ) ) {
+            return $m[0];
+        }
+        return '';
+    }, $css );
 
     // %%DPECSSn%% placeholders contain no whitespace, braces, colons,
     // semicolons, commas, ">", ".", "#" or unit suffixes, so none of the
@@ -1573,8 +1686,19 @@ function delonixpe_minify_js( $js ) {
             if ( '/' === $ch && $i + 1 < $len && '*' === $js[ $i + 1 ] ) {
                 $flush_word();
                 $i += 2;
-                while ( $i < $len && ! ( '*' === $js[ $i ] && $i + 1 < $len && '/' === $js[ $i + 1 ] ) ) { $i++; }
-                $i += 2;
+                $closed = false;
+                while ( $i < $len ) {
+                    if ( '*' === $js[ $i ] && $i + 1 < $len && '/' === $js[ $i + 1 ] ) {
+                        $i += 2;
+                        $closed = true;
+                        break;
+                    }
+                    $i++;
+                }
+                if ( ! $closed ) {
+                    // Unterminated block comment -- bail to the safety net.
+                    return trim( $js ) . "\n";
+                }
                 if ( '' !== $out && ' ' !== substr( $out, -1 ) && "\n" !== substr( $out, -1 ) ) { $out .= ' '; }
                 continue;
             }
@@ -1635,6 +1759,14 @@ function delonixpe_minify_js( $js ) {
             }
             if ( preg_match( '/[A-Za-z0-9_$]/', $ch ) ) {
                 $word_buf .= $ch; $out .= $ch; $i++; continue;
+            }
+            if ( ( '+' === $ch || '-' === $ch ) && $i + 1 < $len && $js[ $i + 1 ] === $ch ) {
+                // Keep ++ and -- as distinct tokens so postfix "a++ / b" is not mistaken for a regex.
+                $flush_word();
+                $out .= $ch . $ch;
+                $last_token = $ch . $ch;
+                $i += 2;
+                continue;
             }
             $flush_word();
             $out .= $ch; $last_token = $ch; $i++; continue;

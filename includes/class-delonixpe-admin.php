@@ -37,7 +37,6 @@ class DELONIXPE_Admin {
 
     public function boot() {
         add_action( 'admin_menu', array( $this, 'menu' ) );
-        add_action( 'admin_init', array( $this, 'privacy_policy_content' ) );
         add_action( 'admin_enqueue_scripts', array( $this, 'assets' ) );
         add_filter( 'admin_body_class', array( $this, 'admin_body_class' ) );
         add_action( 'admin_post_delonixpe_save', array( $this, 'save' ) );
@@ -164,8 +163,8 @@ class DELONIXPE_Admin {
             $this->deny();
         }
         check_admin_referer( 'delonixpe_save' );
-        // Cleaned here as text, then field by field in DELONIXPE_Settings::update().
-        $settings = isset( $_POST['settings'] ) && is_array( $_POST['settings'] ) ? map_deep( wp_unslash( $_POST['settings'] ), 'sanitize_textarea_field' ) : array();
+        // Cleaned here as text (preserving %XX URL octets), then field by field in DELONIXPE_Settings::update().
+        $settings = isset( $_POST['settings'] ) && is_array( $_POST['settings'] ) ? map_deep( wp_unslash( $_POST['settings'] ), 'delonixpe_sanitize_textarea_preserve_percent' ) : array();
         // Add-ons read and sanitize their own non-text fields.
         $settings = (array) apply_filters( 'delonixpe_posted_settings', $settings );
         // The form edits the lifespan as amount + unit; convert before merging so the
@@ -1499,19 +1498,6 @@ class DELONIXPE_Admin {
             <?php endif; ?>
         </section>
         <?php
-    }
-
-    /** Suggested privacy policy text (Settings > Privacy). */
-    public function privacy_policy_content() {
-        if ( ! function_exists( 'wp_add_privacy_policy_content' ) ) {
-            return;
-        }
-        $text  = '<h2>' . esc_html__( 'Performance measurement (optional)', 'delonix-performance-engine' ) . '</h2>';
-        $text .= '<p>' . esc_html__( 'If real-user monitoring is enabled, this site collects Core Web Vitals, the page path, the device class and the cache state from a sample of visitors. This data is stored only in this site\'s database. It is not sent to Delonix or to any third party.', 'delonix-performance-engine' ) . '</p>';
-        $text .= '<p>' . esc_html__( 'A short-lived, salted hash of the visitor\'s IP address is used only to rate-limit requests. It is not stored in the monitoring tables.', 'delonix-performance-engine' ) . '</p>';
-        $text .= '<h2>' . esc_html__( 'Video embeds', 'delonix-performance-engine' ) . '</h2>';
-        $text .= '<p>' . esc_html__( 'If click-to-play video embeds are enabled, videos from YouTube, Vimeo or Aparat load only after the visitor clicks play. Those services may then collect data under their own privacy policies.', 'delonix-performance-engine' ) . '</p>';
-        wp_add_privacy_policy_content( 'Delonix Performance Engine', wp_kses_post( wpautop( $text, false ) ) );
     }
 
     public function rocket_preview() {

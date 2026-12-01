@@ -79,20 +79,16 @@ class DELONIXPE_Dropin_Manager {
         if ( $contents === '' ) {
             return $info;
         }
-        if ( strpos( $contents, self::WP_CACHE_MARKER ) !== false
-            && preg_match( '/define\s*\(\s*[\'"]WP_CACHE[\'"]\s*,\s*true\s*\)\s*;\s*\/\/\s*' . preg_quote( self::WP_CACHE_MARKER, '/' ) . '/i', $contents ) ) {
-            $info['has_define'] = true;
-            $info['is_true'] = true;
-            $info['managed_by_us'] = true;
-        }
         // PHP keeps the first define, so the first live one is what WordPress sees.
         // One placed after wp-settings.php is read only once the page is already
         // built, too late for advanced-cache.php.
         $settings_at = strpos( $contents, 'wp-settings.php' );
+        $marker_re = '/define\s*\(\s*[\'"]WP_CACHE[\'"]\s*,\s*true\s*\)\s*;\s*\/\/\s*' . preg_quote( self::WP_CACHE_MARKER, '/' ) . '/i';
         if ( preg_match_all( '/define\s*\(\s*[\'"]WP_CACHE[\'"]\s*,\s*(true|false|1|0)\s*\)/i', $contents, $all, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
             foreach ( $all as $m ) {
                 $line_start = strrpos( substr( $contents, 0, $m[0][1] ), "\n" );
-                $prefix = ltrim( substr( $contents, false === $line_start ? 0 : $line_start + 1, $m[0][1] - ( false === $line_start ? 0 : $line_start + 1 ) ) );
+                $line_start_pos = false === $line_start ? 0 : $line_start + 1;
+                $prefix = ltrim( substr( $contents, $line_start_pos, $m[0][1] - $line_start_pos ) );
                 if ( '' !== $prefix && ( 0 === strpos( $prefix, '//' ) || 0 === strpos( $prefix, '#' ) || 0 === strpos( $prefix, '*' ) || 0 === strpos( $prefix, '/*' ) ) ) {
                     continue;
                 }
@@ -102,6 +98,11 @@ class DELONIXPE_Dropin_Manager {
                 $val = strtolower( (string) $m[1][0] );
                 $info['is_true'] = ( $val === 'true' || $val === '1' );
                 $info['after_settings'] = false !== $settings_at && $m[0][1] > $settings_at;
+                $line_end = strpos( $contents, "\n", $m[0][1] );
+                $full_line = substr( $contents, $line_start_pos, false === $line_end ? strlen( $contents ) - $line_start_pos : $line_end - $line_start_pos );
+                if ( $info['is_true'] && preg_match( $marker_re, $full_line ) ) {
+                    $info['managed_by_us'] = true;
+                }
             }
         }
         return $info;

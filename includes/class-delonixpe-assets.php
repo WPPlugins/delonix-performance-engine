@@ -243,7 +243,7 @@ class DELONIXPE_Assets {
         // The minifier revision rebuilds mirrored copies whose source did not change
         // (2: kept the descendant space before ":is()/:not()/::before";
         // 3: zero lengths keep their unit, font-display auto/block become swap).
-        $parts = array(defined('DELONIXPE_VERSION') ? DELONIXPE_VERSION : '', $ext, 'min3');
+        $parts = array(defined('DELONIXPE_VERSION') ? DELONIXPE_VERSION : '', $ext, 'min4');
         if ('css' === $ext) {
             foreach (array('asset_minify_css', 'font_display_swap', 'image_delivery') as $key) {
                 $parts[] = (int) DELONIXPE_Settings::get($key);
@@ -303,7 +303,8 @@ class DELONIXPE_Assets {
     }
 
     private function rewrite_css_urls($css, $source_url) {
-        $base = trailingslashit(dirname($source_url));
+        $clean_source = preg_replace('/[?#].*$/', '', (string) $source_url);
+        $base = trailingslashit(dirname($clean_source));
         // Add-ons may rewrite the stylesheet before its URLs are rebased (for
         // example to add image-set() backgrounds); $this resolves relative URLs.
         $css = (string) apply_filters('delonixpe_mirror_css', $css, $base, $this);
@@ -311,7 +312,7 @@ class DELONIXPE_Assets {
             $raw = trim($m[2]);
             if ($raw === '' || preg_match('#^(data:|https?:|//|/|\#|var\()#i', $raw)) { return $m[0]; }
             $resolved = $this->resolve_relative_url($base, $raw);
-            return '@import url(\"' . esc_url_raw($resolved) . '\")';
+            return '@import url("' . esc_url_raw($resolved) . '")';
         }, $css);
         return preg_replace_callback('/url\(([^)]+)\)/i', function($m) use ($base) {
             $raw = trim($m[1], " \t\n\r\0\x0B\"'");
@@ -336,7 +337,10 @@ class DELONIXPE_Assets {
         $home = wp_parse_url(home_url('/'));
         $scheme = isset($parts['scheme']) ? $parts['scheme'] : delonixpe_array_get($home, 'scheme', 'https');
         $host = isset($parts['host']) ? $parts['host'] : delonixpe_array_get($home, 'host', '');
-        return $scheme . '://' . $host . '/' . implode('/', $segments);
+        $port = isset($parts['port']) ? ':' . (int) $parts['port'] : '';
+        $query = (isset($parts['query']) && $parts['query'] !== '') ? '?' . $parts['query'] : '';
+        $fragment = (isset($parts['fragment']) && $parts['fragment'] !== '') ? '#' . $parts['fragment'] : '';
+        return $scheme . '://' . $host . $port . '/' . implode('/', $segments) . $query . $fragment;
     }
 
     private function minify_css($css) {

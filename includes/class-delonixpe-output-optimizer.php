@@ -121,9 +121,9 @@ class DELONIXPE_Output_Optimizer {
     }
 
     protected function optimize_img_tag($tag, &$count, $eager_count, &$state, $allow_picture, $path, $device) {
-        $count++;
         $src = $this->attr($tag, 'src');
         if (!$src || strpos($src, 'data:') === 0) { return $tag; }
+        $count++;
         $identity_src = function_exists('delonixpe_asset_origin_url') ? delonixpe_asset_origin_url($src) : $src;
         $tag = $this->img_sources($tag, $src, $identity_src, $path, $device);
 
@@ -332,7 +332,7 @@ class DELONIXPE_Output_Optimizer {
                 $rel = strtolower($this->attr($tag, 'rel'));
                 $as = strtolower($this->attr($tag, 'as'));
                 $is_stylesheet = false !== strpos($rel, 'stylesheet');
-                $is_asset_preload = in_array($rel, array('preload', 'modulepreload'), true) && in_array($as, array('style', 'script', 'font'), true);
+                $is_asset_preload = ('modulepreload' === $rel) || ('preload' === $rel && in_array($as, array('style', 'script', 'font'), true));
                 if (!$is_stylesheet && !$is_asset_preload) { return $tag; }
             }
             $ext = strtolower((string) pathinfo((string) wp_parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION));
@@ -411,7 +411,7 @@ class DELONIXPE_Output_Optimizer {
             $url = (0 === strpos($font, '/') && 0 !== strpos($font, '//')) ? home_url($font) : $font;
             if (DELONIXPE_Settings::get('asset_edge') && delonixpe_same_origin_url($url)) { $url = $this->assets->mirror_url($url, 'asset'); }
             if (false !== strpos($html, 'href="' . esc_url($url) . '"')) { continue; }
-            $type = preg_match('/\.woff2(\?.*)?$/i', $font) ? 'font/woff2' : (preg_match('/\.woff(\?.*)?$/i', $font) ? 'font/woff' : 'font/ttf');
+            $type = preg_match('/\.woff2(\?.*)?$/i', $font) ? 'font/woff2' : (preg_match('/\.woff(\?.*)?$/i', $font) ? 'font/woff' : (preg_match('/\.otf(\?.*)?$/i', $font) ? 'font/otf' : 'font/ttf'));
             $tags .= '<link rel="preload" as="font" type="' . $type . '" href="' . esc_url($url) . '" crossorigin>';
             $slots--;
         }
@@ -452,7 +452,8 @@ class DELONIXPE_Output_Optimizer {
 
     protected function minify_html($html) {
         $preserve = array();
-        $html = $this->preg_cb('#<(pre|textarea|script|style|svg|canvas)\b[^>]*>.*?</\1>#is', function($m) use (&$preserve) {
+        $html = $this->preserve_nested_svg($html, $preserve);
+        $html = $this->preg_cb('#<(pre|textarea|script|style|canvas)\b[^>]*>.*?</\1>#is', function($m) use (&$preserve) {
             $m[0] = $this->minify_inline_block($m[1], $m[0]);
             $key = '%%DPEPRESERVE' . count($preserve) . '%%'; $preserve[$key] = $m[0]; return $key;
         }, $html);
@@ -462,6 +463,47 @@ class DELONIXPE_Output_Optimizer {
         $html = $this->preg('/>\s{2,}</', '> <', $html);
         $html = $this->preg('/[ \t]{2,}/', ' ', $html);
         return strtr(trim($html), $preserve);
+    }
+
+    /**
+     * Preserve outermost <svg>...</svg> blocks with balanced depth tracking so
+     * nested <svg> elements do not terminate preservation prematurely.
+     */
+    protected function preserve_nested_svg($html, &$preserve) {
+        if (false === stripos($html, '<svg')) { return $html; }
+        if (!preg_match_all('#<(/?)svg\b[^>]*>#i', $html, $matches, PREG_OFFSET_CAPTURE)) { return $html; }
+        $out = '';
+        $cursor = 0;
+        $depth = 0;
+        $start = 0;
+        foreach ($matches[0] as $idx => $full) {
+            $tag = $full[0];
+            $pos = $full[1];
+            $is_close = '' !== $matches[1][$idx][0];
+            $is_self = !$is_close && (substr(rtrim($tag), -2) === '/>');
+            if ($is_self) { continue; }
+            if (!$is_close) {
+                if (0 === $depth) {
+                    $out .= substr($html, $cursor, $pos - $cursor);
+                    $start = $pos;
+                }
+                $depth++;
+            } elseif ($depth > 0) {
+                $depth--;
+                if (0 === $depth) {
+                    $end = $pos + strlen($tag);
+                    $key = '%%DPEPRESERVE' . count($preserve) . '%%';
+                    $preserve[$key] = substr($html, $start, $end - $start);
+                    $out .= $key;
+                    $cursor = $end;
+                }
+            }
+        }
+        if ($depth > 0) {
+            // Unbalanced <svg> in document: leave original HTML untouched.
+            return $html;
+        }
+        return $out . substr($html, $cursor);
     }
 
     protected function minify_inline_block($tag_name, $block) {

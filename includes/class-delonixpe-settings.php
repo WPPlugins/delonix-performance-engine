@@ -316,7 +316,8 @@ class DELONIXPE_Settings {
         $float_keys = array( 'rum_sample_rate' );
         // Lists whose entries may legitimately contain commas (regular expressions,
         // selectors, font URLs) are split on line breaks only.
-        $line_lists = (array) apply_filters( 'delonixpe_settings_line_lists', array( 'defer_exclusions', 'css_exclusions', 'js_minify_exclusions', 'lazy_exclusions', 'preload_font_urls', 'bypass_paths', 'bypass_user_agents' ) );
+        $line_lists = (array) apply_filters( 'delonixpe_settings_line_lists', array( 'defer_exclusions', 'css_exclusions', 'js_minify_exclusions', 'lazy_exclusions', 'preload_font_urls', 'bypass_paths', 'always_purge_urls', 'warmup_exclusions', 'bypass_user_agents' ) );
+        $url_lists = (array) apply_filters( 'delonixpe_settings_url_lists', array( 'bypass_paths', 'always_purge_urls', 'warmup_exclusions', 'preload_font_urls', 'css_exclusions', 'js_minify_exclusions', 'lazy_exclusions' ) );
 
         foreach ( $defaults as $key => $default ) {
             if ( 'mode' === $key ) {
@@ -349,7 +350,8 @@ class DELONIXPE_Settings {
                 if ( is_string( $value ) ) {
                     $value = preg_split( in_array( $key, $line_lists, true ) ? '/[\r\n]+/' : '/[\r\n,]+/', $value );
                 }
-                $out[ $key ] = array_values( array_filter( array_map( 'sanitize_text_field', (array) $value ), 'strlen' ) );
+                $item_sanitizer = in_array( $key, $url_lists, true ) ? 'delonixpe_sanitize_url_path' : 'sanitize_text_field';
+                $out[ $key ] = array_values( array_filter( array_map( $item_sanitizer, (array) $value ), 'strlen' ) );
                 continue;
             }
 

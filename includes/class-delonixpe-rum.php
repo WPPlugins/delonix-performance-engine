@@ -112,7 +112,7 @@ class DELONIXPE_RUM {
                 'callback'            => array( $this, 'collect' ),
                 'permission_callback' => array( $this, 'permission_rum' ),
                 'args'                => array(
-                    'path'   => array( 'type' => 'string', 'maxLength' => 2048, 'sanitize_callback' => 'sanitize_text_field' ),
+                    'path'   => array( 'type' => 'string', 'maxLength' => 2048, 'sanitize_callback' => 'delonixpe_sanitize_url_path' ),
                     'device' => array( 'type' => 'string', 'maxLength' => 16, 'sanitize_callback' => 'sanitize_key' ),
                 ),
             )
@@ -200,7 +200,7 @@ class DELONIXPE_RUM {
             return new WP_REST_Response(null, 204);
         }
         $p = (array) $request->get_json_params();
-        $path = delonixpe_normalize_path(substr(sanitize_text_field(delonixpe_array_get($p,'path','/')), 0, 512));
+        $path = delonixpe_normalize_path(substr(delonixpe_sanitize_url_path(delonixpe_array_get($p,'path','/')), 0, 512));
         // Only paths a rendered (non-404) page vouched for; otherwise every made-up
         // path a client posts becomes a row of its own.
         if (!self::validate_rum_token((string) delonixpe_array_get($p, 'rumToken', ''), $path)) {
@@ -274,7 +274,16 @@ class DELONIXPE_RUM {
         global $wpdb;
         $table = self::table();
         $since = gmdate('Y-m-d', time() - DAY_IN_SECONDS * max(1, (int)$days - 1));
-        return $wpdb->get_results( $wpdb->prepare( "SELECT path,device,SUM(samples) samples,ROUND(SUM(lcp_sum)/NULLIF(SUM(samples),0)) avg_lcp,MAX(lcp_max) max_lcp,ROUND(SUM(cls_sum)/NULLIF(SUM(samples),0)/100000,3) avg_cls,ROUND(SUM(inp_sum)/NULLIF(SUM(samples),0)) avg_inp,ROUND(SUM(ttfb_sum)/NULLIF(SUM(samples),0)) avg_ttfb,SUM(cache_hits) cache_hits,SUM(lcp_b0) b0,SUM(lcp_b1) b1,SUM(lcp_b2) b2,SUM(lcp_b3) b3,SUM(lcp_b4) b4,SUM(lcp_b5) b5,MAX(last_lcp_url) last_lcp_url,MAX(last_lcp_tag) last_lcp_tag,MAX(last_lcp_width) last_lcp_width,MAX(last_lcp_height) last_lcp_height,MAX(last_lcp_natural_width) last_lcp_natural_width,MAX(last_lcp_natural_height) last_lcp_natural_height FROM %i WHERE day >= %s GROUP BY path,device ORDER BY samples DESC LIMIT %d", $table, $since, (int) $limit ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own RUM table, admin screens only.
+        return $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT a.path,a.device,a.samples,a.avg_lcp,a.max_lcp,a.avg_cls,a.avg_inp,a.avg_ttfb,a.cache_hits,a.b0,a.b1,a.b2,a.b3,a.b4,a.b5,COALESCE(l.last_lcp_url,'') last_lcp_url,COALESCE(l.last_lcp_tag,'') last_lcp_tag,COALESCE(l.last_lcp_width,0) last_lcp_width,COALESCE(l.last_lcp_height,0) last_lcp_height,COALESCE(l.last_lcp_natural_width,0) last_lcp_natural_width,COALESCE(l.last_lcp_natural_height,0) last_lcp_natural_height FROM (SELECT path,device,SUM(samples) samples,ROUND(SUM(lcp_sum)/NULLIF(SUM(samples),0)) avg_lcp,MAX(lcp_max) max_lcp,ROUND(SUM(cls_sum)/NULLIF(SUM(samples),0)/100000,3) avg_cls,ROUND(SUM(inp_sum)/NULLIF(SUM(samples),0)) avg_inp,ROUND(SUM(ttfb_sum)/NULLIF(SUM(samples),0)) avg_ttfb,SUM(cache_hits) cache_hits,SUM(lcp_b0) b0,SUM(lcp_b1) b1,SUM(lcp_b2) b2,SUM(lcp_b3) b3,SUM(lcp_b4) b4,SUM(lcp_b5) b5,MAX(CASE WHEN last_lcp_url <> '' OR last_lcp_tag <> '' THEN day ELSE NULL END) latest_lcp_day FROM %i WHERE day >= %s GROUP BY path,device ORDER BY samples DESC LIMIT %d) a LEFT JOIN %i l ON l.path = a.path AND l.device = a.device AND l.day = a.latest_lcp_day ORDER BY a.samples DESC",
+                $table,
+                $since,
+                (int) $limit,
+                $table
+            ),
+            ARRAY_A
+        ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own RUM table, admin screens only.
     }
 
     public static function device_window_rows( $from_day, $to_day ) {

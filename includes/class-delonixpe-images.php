@@ -516,6 +516,7 @@ class DELONIXPE_Images {
             self::limit_imagick();
             $image = new Imagick($file);
             $image->setIteratorIndex(0);
+            if (method_exists($image, 'autoOrient')) { $image->autoOrient(); }
             $this->decoded = array('key' => $key, 'image' => $image);
         }
         return clone $this->decoded['image'];
@@ -1378,7 +1379,7 @@ class DELONIXPE_Images {
 
     public function preferred_delivery($url, $existing_srcset = '', $sizes = '') {
         $order = $this->preferred_format_order( $url );
-        if (!$order) { $this->queue_missing_conversion( $url ); }
+        if (count($order) < count(self::enabled_formats())) { $this->queue_missing_conversion( $url ); }
         foreach ($order as $format) {
             $variant = $this->variant_url($url, $format);
             if (!$variant) { continue; }

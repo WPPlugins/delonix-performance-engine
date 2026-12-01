@@ -25,6 +25,18 @@ if ( defined( 'DELONIXPE_REMOVE_DATA_ON_UNINSTALL' ) && DELONIXPE_REMOVE_DATA_ON
         'delonixpe_warmer_lock',
         'delonixpe_server_rewrite_status',
         'delonixpe_gc_pass_started',
+        'delonixpe_maintenance_last_run',
+        'delonixpe_maintenance_phase',
+        'delonixpe_maintenance_recovery_last_run',
+        'delonixpe_preload_last_run',
+        'delonixpe_recovery_dispatch',
+        'delonixpe_recovery_error',
+        'delonixpe_recovery_lane',
+        'delonixpe_recovery_last_run',
+        'delonixpe_recovery_token',
+        'delonixpe_retirement_failed',
+        'delonixpe_seed_recovery',
+        'delonixpe_stats_fold_progress',
     );
     foreach ( $delonixpe_options as $delonixpe_option ) {
         delete_option( $delonixpe_option );
@@ -140,7 +152,13 @@ if ( ! $delonixpe_network_shared_unsafe ) {
             if ( 0 !== strpos( $delonixpe_item_real, $delonixpe_real_root . DIRECTORY_SEPARATOR ) ) {
                 continue;
             }
-            if ( $delonixpe_item->isDir() ) { delonixpe_rmdir( $delonixpe_item_real ); } else { delonixpe_unlink( $delonixpe_item_real ); }
+            if ( $delonixpe_item->isLink() ) {
+                delonixpe_unlink( $delonixpe_item_real );
+            } elseif ( $delonixpe_item->isDir() ) {
+                delonixpe_rmdir( $delonixpe_item_real );
+            } else {
+                delonixpe_unlink( $delonixpe_item_real );
+            }
         }
         delonixpe_rmdir( $delonixpe_real_root );
     }

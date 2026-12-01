@@ -363,20 +363,47 @@ class DELONIXPE_Invalidator {
     public function expire_all() { $this->store->expire_all(); DELONIXPE_Warmer::schedule_default(); }
 
     public function wc_product_stock($product) {
-        if (is_object($product) && method_exists($product, 'get_id')) { $this->wc_product_id($product->get_id()); }
+        if (!is_object($product) || !method_exists($product, 'get_id')) { return; }
+        $id = (int) $product->get_id();
+        $parent_id = method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0;
+        $this->wc_product_id($parent_id > 0 ? $parent_id : $id, false);
     }
 
     public function wc_stock_status($product_id, $status = '', $product = null) {
-        $this->wc_product_id($product_id);
+        $id = (int) $product_id;
+        $parent_id = 0;
+        if (is_object($product) && method_exists($product, 'get_parent_id')) {
+            $parent_id = (int) $product->get_parent_id();
+        } elseif ($id > 0 && function_exists('wp_get_post_parent_id')) {
+            $parent_id = (int) wp_get_post_parent_id($id);
+        }
+        $this->wc_product_id($parent_id > 0 ? $parent_id : $id, true);
     }
 
-    /** A stock change only alters the product's own page. */
-    public function wc_product_id($product_id) {
+    /**
+     * A stock quantity change alters the product's own page (or parent variable
+     * product page). A stock status transition (instock <-> outofstock) also affects
+     * shop and category badges/visibility, so those listings are marked stale.
+     */
+    public function wc_product_id($product_id, $stale_listings = false) {
         $product_id = (int) $product_id;
         if ($product_id <= 0) { return; }
         $removed = $this->store->purge_tag('post:' . $product_id);
         $this->purge_post_paths($product_id);
-        if ($removed) { $this->store->log_purge('product #' . $product_id, 'stock change via ' . (function_exists('current_filter') ? current_filter() : '')); }
+        if ($stale_listings) {
+            $this->store->mark_stale_tag('archive:product', self::LISTING_STALE_WINDOW);
+            $this->store->mark_stale_tag('home', self::LISTING_STALE_WINDOW);
+            foreach (array('product_cat', 'product_tag') as $taxonomy) {
+                $terms = function_exists('get_the_terms') ? get_the_terms($product_id, $taxonomy) : false;
+                if (!is_array($terms)) { continue; }
+                foreach ($terms as $term) {
+                    if (!empty($term->term_id)) {
+                        $this->stale_term_archive((int) $term->term_id);
+                    }
+                }
+            }
+        }
+        if ($removed || $stale_listings) { $this->store->log_purge('product #' . $product_id, 'stock change via ' . (function_exists('current_filter') ? current_filter() : '')); }
     }
 
     public function comment_status_changed($new_status, $old_status, $comment) {

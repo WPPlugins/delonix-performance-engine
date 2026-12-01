@@ -201,10 +201,12 @@ class DELONIXPE_Plugin {
                 elseif ($phase === 2) { DELONIXPE_RUM::prune(100); }
                 else { $store->fold_stats($budget); }
                 update_option('delonixpe_maintenance_recovery_last_run', time(), false);
+                delete_option('delonixpe_recovery_attempts');
                 return;
             }
             $this->maintenance_full();
             update_option('delonixpe_maintenance_last_run', time(), false);
+            delete_option('delonixpe_recovery_attempts');
         } finally { flock($fh, LOCK_UN); fclose($fh); }
     }
 
@@ -265,11 +267,13 @@ class DELONIXPE_Plugin {
             remove_action( 'wp_head', 'wp_oembed_add_host_js' );
         }
 
-        if ( DELONIXPE_Settings::get( 'disable_dashicons_guests' ) && ! is_user_logged_in() ) {
+        if ( DELONIXPE_Settings::get( 'disable_dashicons_guests' ) ) {
             add_action(
                 'wp_enqueue_scripts',
                 static function() {
-                    wp_deregister_style( 'dashicons' );
+                    if ( ! is_user_logged_in() ) {
+                        wp_deregister_style( 'dashicons' );
+                    }
                 },
                 100
             );

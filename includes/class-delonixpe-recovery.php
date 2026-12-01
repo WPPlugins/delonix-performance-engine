@@ -5,6 +5,8 @@ if (!defined('ABSPATH')) { exit; }
 /** Traffic-driven, authenticated recovery. Scheduling is not proof of execution. */
 class DELONIXPE_Recovery {
     const ACTION = 'delonixpe_recover';
+    /** Recovery rotates four lanes, so eight attempts give maintenance two turns. */
+    const ATTEMPTS_BEFORE_NOTICE = 8;
 
     public function boot() {
         add_action('shutdown', array($this, 'dispatch'));
@@ -32,6 +34,8 @@ class DELONIXPE_Recovery {
             $token = bin2hex(random_bytes(32));
             update_option('delonixpe_recovery_token', hash('sha256', $token), false);
             update_option('delonixpe_recovery_dispatch', $now, false);
+            // Only late maintenance counts, so a quiet site starts from zero; maintenance() clears it.
+            if (self::overdue()) { update_option('delonixpe_recovery_attempts', (int) get_option('delonixpe_recovery_attempts', 0) + 1, false); }
             $response = wp_remote_post(admin_url('admin-ajax.php'), array(
                 'timeout' => 0.2, 'blocking' => false, 'redirection' => 0,
                 'sslverify' => apply_filters('https_local_ssl_verify', false), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core/WPML filter, not ours.
@@ -74,14 +78,16 @@ class DELONIXPE_Recovery {
         wp_die();
     }
 
+    private static function overdue() {
+        return max((int) get_option('delonixpe_maintenance_last_run', 0), (int) get_option('delonixpe_maintenance_recovery_last_run', 0)) < time() - 7200;
+    }
+
+    /** Late work alone is normal after a quiet period; warn only once recovery had its chance and failed. */
     public function notice() {
         if (!DELONIXPE_Admin::may_show_notice()) { return; }
-        $last = (int) get_option('delonixpe_recovery_last_run', 0);
-        $sent = (int) get_option('delonixpe_recovery_dispatch', 0);
+        if (!self::overdue() || (int) get_option('delonixpe_recovery_attempts', 0) < self::ATTEMPTS_BEFORE_NOTICE) { return; }
         $error = (string) get_option('delonixpe_recovery_error', '');
-        $pending = max((int) get_option('delonixpe_maintenance_last_run', 0), (int) get_option('delonixpe_maintenance_recovery_last_run', 0)) < time() - 7200;
-        if ($error !== '' || ($sent > $last && time() - $sent > 30) || $pending) {
-            echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__('Cache background work is overdue or its loopback has not been confirmed. Traffic recovery needs requests that reach WordPress; without traffic or working loopbacks, use a system cron or the manual CLI commands. Page expiry is still checked on every cache response.', 'delonix-performance-engine') . '</p></div>';
-        }
+        echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__('Delonix Performance Engine: cache cleanup has not run for over two hours and automatic retries did not help. Pages are still served and still expire on time. Please ask your host to run wp-cron.php every five minutes, and check that a firewall or password does not block the site from calling its own admin-ajax.php.', 'delonix-performance-engine')
+            . ($error !== '' ? ' <code>' . esc_html($error) . '</code>' : '') . '</p></div>';
     }
 }

@@ -4,7 +4,7 @@ Tags: cache, performance, core web vitals, webp, page cache
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -148,6 +148,19 @@ Real-user measurements stay in the site's database. Public RUM submissions use a
 Local RUM is enabled by default and stores sampled Core Web Vitals, the page path, the device class and the cache state in the site database. It can be turned off with the *Real-user monitoring* setting. Suggested privacy policy text is added to **Settings > Privacy**.
 
 == Changelog ==
+
+= 1.0.1 =
+* Core Web Vitals: CLS is measured in session windows and INP as the 98th-percentile interaction, as browsers and Google report them. The dashboard shows the LCP element from the most recent day.
+* Compressed cache copies honour `Accept-Encoding` quality values (`br;q=0`), and the ETag always matches the encoding actually sent.
+* Client IP behind proxies: trusted proxy addresses accept CIDR ranges, and `X-Forwarded-For` is read from the right so a visitor cannot spoof the leftmost entry.
+* Persian and other percent-encoded addresses keep their `%xx` octets in exclusion lists, RUM paths and cache metadata, and exclusion patterns match both encoded and decoded forms.
+* Minifier: empty `@keyframes` steps, `--flag: ;` custom properties and `a++ / b` survive; an unterminated comment leaves the script unminified. Local Edge rewrites `@import` correctly and keeps ports and query strings in rebased URLs.
+* HTML minify keeps nested `<svg>` intact; `modulepreload` links and `.otf` font preloads are handled.
+* WooCommerce: a variation's stock change refreshes the parent product, and an in-stock/out-of-stock change marks shop and category pages stale.
+* WebP conversion respects the photo's EXIF orientation.
+* Warmup covers every public post type; `wp delonix-performance status` shows cache and preload-queue counts.
+* Uninstall removes all of the plugin's maintenance options.
+* The background-work warning appears only after automatic recovery has repeatedly failed, not after a quiet period or a new install, and it now says what to do.
 
 = 1.0.0 =
 * Initial public release.

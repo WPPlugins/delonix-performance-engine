@@ -8,10 +8,16 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
         public function status() {
             $drop = DELONIXPE_Dropin_Manager::status();
             $compat = DELONIXPE_Compat::detect();
+            $store = new DELONIXPE_Cache_Store();
+            $report = $store->report( 0 );
+            $summary = isset( $report['summary'] ) ? $report['summary'] : array( 'total' => 0, 'fresh' => 0, 'stale' => 0, 'expired' => 0, 'bytes' => 0 );
+            $counts = DELONIXPE_Preload_Queue::counts();
             WP_CLI::line( sprintf( /* translators: %s: plugin version. */ __( 'Delonix Performance Engine %s', 'delonix-performance-engine' ), DELONIXPE_VERSION ) );
             WP_CLI::line( sprintf( /* translators: %s: on or off. */ __( 'WP_CACHE: %s', 'delonix-performance-engine' ), $drop['wp_cache_defined'] ? __( 'on', 'delonix-performance-engine' ) : __( 'off', 'delonix-performance-engine' ) ) );
             WP_CLI::line( sprintf( /* translators: %s: drop-in status. */ __( 'Early drop-in: %s', 'delonix-performance-engine' ), $this->dropin_status( $drop ) ) );
             WP_CLI::line( sprintf( /* translators: %s: enabled or disabled. */ __( 'Page cache: %s', 'delonix-performance-engine' ), DELONIXPE_Settings::get( 'page_cache' ) ? __( 'enabled', 'delonix-performance-engine' ) : __( 'disabled', 'delonix-performance-engine' ) ) );
+            WP_CLI::line( sprintf( /* translators: 1: total entries, 2: fresh, 3: stale, 4: expired, 5: size string. */ __( 'Cached pages: %1$d total (%2$d fresh, %3$d stale, %4$d expired, %5$s)', 'delonix-performance-engine' ), (int) $summary['total'], (int) $summary['fresh'], (int) $summary['stale'], (int) $summary['expired'], size_format( (int) $summary['bytes'] ) ) );
+            WP_CLI::line( sprintf( /* translators: 1: pending, 2: in progress, 3: completed, 4: failed, 5: skipped. */ __( 'Preload queue: %1$d pending, %2$d in progress, %3$d completed, %4$d failed, %5$d skipped', 'delonix-performance-engine' ), $counts['pending'], $counts['in-progress'], $counts['completed'], $counts['failed'], $counts['skipped'] ) );
             WP_CLI::line( sprintf( /* translators: %s: comma-separated list of detected integrations. */ __( 'Detected: %s', 'delonix-performance-engine' ), $compat ? implode( ', ', array_values( $compat ) ) : __( 'none', 'delonix-performance-engine' ) ) );
         }
 

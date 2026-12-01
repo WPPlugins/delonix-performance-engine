@@ -188,7 +188,7 @@ class DELONIXPE_Cache_Store {
             'format' => 2,
             'status' => in_array($status, array(200, 404), true) ? $status : 200,
             'url' => isset($context['url']) ? esc_url_raw($context['url']) : $request_url,
-            'path' => isset($context['path']) ? sanitize_text_field($context['path']) : $this->current_request_path(),
+            'path' => isset($context['path']) ? delonixpe_normalize_path(delonixpe_sanitize_url_path($context['path'])) : $this->current_request_path(),
             'device' => isset($context['device']) ? sanitize_key($context['device']) : delonixpe_current_device_bucket(),
             'created' => $now,
             'expires' => $now + max(60, (int) $ttl),
@@ -1033,6 +1033,8 @@ class DELONIXPE_Cache_Store {
         } catch (Exception $e) {
             // An unreadable directory ends the listing; what was found is still shown.
         }
+        $stale_before = function_exists('get_option') ? (int) get_option('delonixpe_cache_stale_before', 0) : 0;
+        $now = time();
         foreach ($files as $meta_file) {
             $key = substr($meta_file, $pages_len, -5);
             if (!delonixpe_cache_id_is_valid($key)) { continue; }
@@ -1040,12 +1042,9 @@ class DELONIXPE_Cache_Store {
             if (!is_array($meta)) { continue; }
             $paths = $this->paths($key);
             if (!$paths || !is_file($paths['html'])) { continue; }
-            $now = time();
             $expires = (int) delonixpe_array_get($meta, 'expires', 0);
             $stale_until = (int) delonixpe_array_get($meta, 'stale_until', $expires);
-            if ($now <= $expires) { $status = 'fresh'; }
-            elseif ($now <= $stale_until) { $status = 'stale'; }
-            else { $status = 'expired'; }
+            $status = delonixpe_cache_entry_state($meta, $stale_before, $now);
             $bytes = (int) delonixpe_array_get($meta, 'bytes', delonixpe_bytes($paths['html']));
             $summary['total']++;
             $summary[$status]++;

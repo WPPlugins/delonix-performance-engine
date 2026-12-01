@@ -19,7 +19,7 @@ class DELONIXPE_Agentic {
     const LLMS_TRANSIENT = 'delonixpe_llms_txt';
 
     public static function boot() {
-        add_action( 'template_redirect', array( __CLASS__, 'serve_machine_paths' ), 0 );
+        add_action( 'template_redirect', array( __CLASS__, 'serve_machine_paths' ), -10000 );
         add_action( 'wp_enqueue_scripts', array( __CLASS__, 'enqueue_accessibility_repair' ), 20 );
         foreach ( array( 'save_post', 'deleted_post', 'created_term', 'edited_term', 'delete_term', 'update_option_blogname', 'update_option_blogdescription' ) as $hook ) {
             add_action( $hook, array( __CLASS__, 'flush_llms_txt' ) );
