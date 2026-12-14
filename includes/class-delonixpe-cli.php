@@ -87,7 +87,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
         public function purge_assets() {
             $store = new DELONIXPE_Cache_Store();
             $store->purge_assets();
-            WP_CLI::success( __( 'Local Edge asset cache purged.', 'delonix-performance-engine' ) );
+            WP_CLI::success( __( 'Local Edge asset cache and page cache purged.', 'delonix-performance-engine' ) );
         }
 
         /**

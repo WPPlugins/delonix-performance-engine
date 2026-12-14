@@ -1071,19 +1071,31 @@ function delonixpe_assets_htaccess() {
     }
 
     return $htaccess
+        . "<IfModule mod_mime.c>\n"
+        . "RemoveLanguage .br\n"
+        . "AddEncoding gzip .gz\n"
+        . "AddEncoding br .br\n"
+        . "</IfModule>\n"
+        . "<IfModule mod_setenvif.c>\n"
+        . "SetEnvIfNoCase Request_URI \"\\.(?:css|js)\\.(?:gz|br)$\" no-gzip=1\n"
+        . "</IfModule>\n"
         . "<IfModule mod_rewrite.c>\n"
         . "RewriteEngine On\n"
         . "RewriteCond %{HTTP:Accept-Encoding} br\n"
         . "RewriteCond %{REQUEST_FILENAME}.br -s\n"
-        . "RewriteRule ^(.+)$ $1.br [L]\n"
+        . "RewriteRule ^(.+)$ $1.br [L,E=no-gzip:1]\n"
         . "RewriteCond %{HTTP:Accept-Encoding} gzip\n"
         . "RewriteCond %{REQUEST_FILENAME}.gz -s\n"
-        . "RewriteRule ^(.+)$ $1.gz [L]\n"
+        . "RewriteRule ^(.+)$ $1.gz [L,E=no-gzip:1]\n"
         . "</IfModule>\n"
-        . "<FilesMatch \"\\.css\\.gz$\">\nForceType text/css\nHeader set Content-Encoding gzip\n</FilesMatch>\n"
-        . "<FilesMatch \"\\.js\\.gz$\">\nForceType application/javascript\nHeader set Content-Encoding gzip\n</FilesMatch>\n"
-        . "<FilesMatch \"\\.css\\.br$\">\nForceType text/css\nHeader set Content-Encoding br\n</FilesMatch>\n"
-        . "<FilesMatch \"\\.js\\.br$\">\nForceType application/javascript\nHeader set Content-Encoding br\n</FilesMatch>\n";
+        . "<FilesMatch \"\\.css\\.(?:gz|br)$\">\n"
+        . "ForceType \"text/css; charset=UTF-8\"\n"
+        . "<IfModule mod_headers.c>\nHeader set Content-Type \"text/css; charset=UTF-8\"\n</IfModule>\n"
+        . "</FilesMatch>\n"
+        . "<FilesMatch \"\\.js\\.(?:gz|br)$\">\n"
+        . "ForceType \"application/javascript; charset=UTF-8\"\n"
+        . "<IfModule mod_headers.c>\nHeader set Content-Type \"application/javascript; charset=UTF-8\"\n</IfModule>\n"
+        . "</FilesMatch>\n";
 }
 
 function delonixpe_precompressed_htaccess_enabled() {

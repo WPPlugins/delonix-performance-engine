@@ -4,7 +4,7 @@ Tags: cache, performance, core web vitals, webp, page cache
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -148,6 +148,12 @@ Real-user measurements stay in the site's database. Public RUM submissions use a
 Local RUM is enabled by default and stores sampled Core Web Vitals, the page path, the device class and the cache state in the site database. It can be turned off with the *Real-user monitoring* setting. Suggested privacy policy text is added to **Settings > Privacy**.
 
 == Changelog ==
+
+= 1.0.2 =
+* Purging Local Edge assets now also purges the page cache so cached HTML never points to removed stylesheet or script files.
+* Precompressed asset `.htaccess` rules disable second-pass gzip compression (`no-gzip`), clear `.br` language mappings, and send explicit `Content-Type` headers alongside `ForceType`.
+* Local Edge refuses to mirror a stylesheet or script if URL rebasing hits a PCRE failure or turns a non-empty file empty, falling back to the original asset URL instead of caching a blank file.
+* Background recovery dispatch on shutdown now checks the throttle lock file before querying the database and stops cleanly if `$wpdb` is unready or has a pending error.
 
 = 1.0.1 =
 * Core Web Vitals: CLS is measured in session windows and INP as the 98th-percentile interaction, as browsers and Google report them. The dashboard shows the LCP element from the most recent day.

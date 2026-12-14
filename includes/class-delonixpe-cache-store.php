@@ -763,6 +763,8 @@ class DELONIXPE_Cache_Store {
         $this->forget_dirs();
         $this->recursive_delete($this->assets);
         $this->ensure_dirs();
+        // Every cached page links to files under assets/; keeping them would serve 404 CSS/JS.
+        $this->purge_all();
     }
 
     /**

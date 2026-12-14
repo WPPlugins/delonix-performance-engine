@@ -187,15 +187,20 @@ class DELONIXPE_Assets {
         if ($ext === 'css' || ($ext === 'js' && DELONIXPE_Settings::get('asset_minify_js'))) {
             $prepared = delonixpe_read($path);
             if ($prepared === false) { return $url; }
+            $had_bytes = '' !== trim($prepared);
             if ($ext === 'css') {
                 // URL rebasing is required for mirrored CSS even when minification is disabled.
                 $prepared = $this->rewrite_css_urls($prepared, $url);
+                if (!is_string($prepared)) { return $url; }
                 if (DELONIXPE_Settings::get('asset_minify_css')) { $prepared = $this->minify_css($prepared); }
                 if (DELONIXPE_Settings::get('font_display_swap')) {
                     $prepared = delonixpe_swap_font_display($prepared);
                 }
             } elseif ($ext === 'js') {
                 $prepared = function_exists('delonixpe_minify_js') ? delonixpe_minify_js($prepared) : (trim($prepared) . "\n");
+            }
+            if (!is_string($prepared) || ($had_bytes && '' === trim($prepared))) {
+                return $url;
             }
             // CSS output depends on generated image variants, so fingerprint the processed payload too.
             $prepared_hash = hash('sha256', $prepared);
@@ -308,13 +313,14 @@ class DELONIXPE_Assets {
         // Add-ons may rewrite the stylesheet before its URLs are rebased (for
         // example to add image-set() backgrounds); $this resolves relative URLs.
         $css = (string) apply_filters('delonixpe_mirror_css', $css, $base, $this);
-        $css = preg_replace_callback('/@import\s+(?:url\()?([\"\']?)([^\"\')\s;]+)\1\)?/i', function($m) use ($base) {
+        $imports_rebased = preg_replace_callback('/@import\s+(?:url\()?([\"\']?)([^\"\')\s;]+)\1\)?/i', function($m) use ($base) {
             $raw = trim($m[2]);
             if ($raw === '' || preg_match('#^(data:|https?:|//|/|\#|var\()#i', $raw)) { return $m[0]; }
             $resolved = $this->resolve_relative_url($base, $raw);
             return '@import url("' . esc_url_raw($resolved) . '")';
         }, $css);
-        return preg_replace_callback('/url\(([^)]+)\)/i', function($m) use ($base) {
+        if (!is_string($imports_rebased)) { return false; }
+        $urls_rebased = preg_replace_callback('/url\(([^)]+)\)/i', function($m) use ($base) {
             $raw = trim($m[1], " \t\n\r\0\x0B\"'");
             if ($raw === '' || preg_match('#^(data:|https?:|//|/|\#|var\()#i', $raw)) { return $m[0]; }
             $resolved = $this->resolve_relative_url($base, $raw);
@@ -322,7 +328,8 @@ class DELONIXPE_Assets {
                 $resolved = $this->mirror_url($resolved, 'asset');
             }
             return 'url("' . esc_url_raw($resolved) . '")';
-        }, $css);
+        }, $imports_rebased);
+        return is_string($urls_rebased) ? $urls_rebased : false;
     }
 
     public function resolve_relative_url($base, $rel) {

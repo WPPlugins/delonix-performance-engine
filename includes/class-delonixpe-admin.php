@@ -274,7 +274,7 @@ class DELONIXPE_Admin {
             'preset-error'        => array( 'error', __( 'The selected preset could not be applied.', 'delonix-performance-engine' ) ),
             'purged'              => array( 'success', __( 'Page cache purged.', 'delonix-performance-engine' ) ),
             'cache-entry-purged'  => array( 'success', __( 'Cache entry purged.', 'delonix-performance-engine' ) ),
-            'assets-purged'       => array( 'success', __( 'Local Edge assets purged.', 'delonix-performance-engine' ) ),
+            'assets-purged'       => array( 'success', __( 'Local Edge assets and page cache purged.', 'delonix-performance-engine' ) ),
             'dropin-installed'    => array( 'success', __( 'Early-cache drop-in installed or refreshed.', 'delonix-performance-engine' ) ),
             'dropin-error'        => array( 'error', __( 'The early-cache drop-in could not be installed. Check file permissions and existing cache drop-ins.', 'delonix-performance-engine' ) ),
             'warming'             => array( 'success', __( 'Cache warmup has been scheduled.', 'delonix-performance-engine' ) ),
@@ -572,7 +572,7 @@ class DELONIXPE_Admin {
                 <div class="delonixpe-task-row">
                     <span class="delonixpe-task-icon" aria-hidden="true"><?php echo wp_kses( self::icon( 'layers' ), self::UI_HTML ); ?></span>
                     <span><strong><?php esc_html_e( 'Local Edge assets', 'delonix-performance-engine' ); ?></strong><small><?php esc_html_e( 'Mirrored CSS, JS and fonts', 'delonix-performance-engine' ); ?></small></span>
-                    <?php $this->action_form( 'delonixpe_purge_assets', 'delonixpe_purge_assets', __( 'Purge', 'delonix-performance-engine' ), 'light', __( 'Purge the Local Edge asset cache now?', 'delonix-performance-engine' ), 'trash' ); ?>
+                    <?php $this->action_form( 'delonixpe_purge_assets', 'delonixpe_purge_assets', __( 'Purge', 'delonix-performance-engine' ), 'light', __( 'Purge the Local Edge asset cache and page cache now?', 'delonix-performance-engine' ), 'trash' ); ?>
                 </div>
                 <div class="delonixpe-task-row">
                     <span class="delonixpe-task-icon" aria-hidden="true"><?php echo wp_kses( self::icon( 'delivery' ), self::UI_HTML ); ?></span>
@@ -659,7 +659,7 @@ class DELONIXPE_Admin {
             <div class="delonixpe-action-grid">
                 <?php $this->action_form( 'delonixpe_warm', 'delonixpe_warm', __( 'Warm cache', 'delonix-performance-engine' ), 'primary', '', 'warm' ); ?>
                 <?php $this->action_form( 'delonixpe_purge', 'delonixpe_purge', __( 'Purge page cache', 'delonix-performance-engine' ), 'danger', __( 'Purge the full page cache now?', 'delonix-performance-engine' ), 'trash' ); ?>
-                <?php $this->action_form( 'delonixpe_purge_assets', 'delonixpe_purge_assets', __( 'Purge Local Edge', 'delonix-performance-engine' ), 'secondary', __( 'Purge the Local Edge asset cache now?', 'delonix-performance-engine' ), 'trash' ); ?>
+                <?php $this->action_form( 'delonixpe_purge_assets', 'delonixpe_purge_assets', __( 'Purge Local Edge', 'delonix-performance-engine' ), 'secondary', __( 'Purge the Local Edge asset cache and page cache now?', 'delonix-performance-engine' ), 'trash' ); ?>
                 <?php $this->action_form( 'delonixpe_install_dropin', 'delonixpe_install_dropin', __( 'Install / refresh drop-in', 'delonix-performance-engine' ), 'secondary', '', 'plug' ); ?>
             </div>
             <?php
@@ -694,6 +694,8 @@ class DELONIXPE_Admin {
             }
             ?></span></div>
         <?php endif; ?>
+
+        <?php $this->extra_cache_panels(); ?>
 
         <section class="delonixpe-metrics is-compact" aria-label="<?php echo esc_attr__( 'Cache summary', 'delonix-performance-engine' ); ?>">
             <article class="delonixpe-metric"><span class="delonixpe-pixel-mark" aria-hidden="true"><?php echo wp_kses( self::icon( 'cache' ), self::UI_HTML ); ?></span><strong><?php echo esc_html( number_format_i18n( $report['summary']['fresh'] ) ); ?></strong><span><?php esc_html_e( 'Fresh variants', 'delonix-performance-engine' ); ?></span></article>
@@ -1348,6 +1350,9 @@ class DELONIXPE_Admin {
         ?></p></div></div>
         <?php
     }
+
+    /** Additional panels an add-on prints on the Cache workspace screen. */
+    protected function extra_cache_panels() {}
 
     protected function settings_panel_open( $slug, $tab, $active = false ) {
         ?>

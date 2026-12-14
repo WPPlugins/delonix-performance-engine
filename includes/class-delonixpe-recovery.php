@@ -17,32 +17,63 @@ class DELONIXPE_Recovery {
 
     public function dispatch() {
         if (wp_doing_cron() || wp_doing_ajax() || (defined('WP_CLI') && WP_CLI)) { return; }
+        if (!self::can_dispatch_on_shutdown()) { return; }
         $now = time();
-        if ($now - (int) get_option('delonixpe_recovery_dispatch', 0) < 60) { return; }
-        $preload = DELONIXPE_Warmer::enabled() && $now - (int) get_option('delonixpe_preload_last_run', 0) > 180;
-        $maintenance = $now - (int) get_option('delonixpe_maintenance_last_run', 0) > 3600;
-        $images = $now - (int) get_option('delonixpe_image_queue_last_run', 0) > 180 && DELONIXPE_Image_Queue::pending_count() > 0;
-        if (!$preload && !$maintenance && !$images) { return; }
+        $last_file = (int) delonixpe_read(delonixpe_control_dir() . '/recovery-dispatch.lock', 32);
+        if ($last_file > 0 && $now - $last_file < 60) { return; }
+        global $wpdb;
+        $suppress = is_object($wpdb) && method_exists($wpdb, 'suppress_errors') ? $wpdb->suppress_errors(true) : null;
+        try {
+            if ($now - (int) get_option('delonixpe_recovery_dispatch', 0) < 60 || !empty($wpdb->last_error)) { return; }
+            $preload = DELONIXPE_Warmer::enabled() && $now - (int) get_option('delonixpe_preload_last_run', 0) > 180;
+            if (!empty($wpdb->last_error)) { return; }
+            $maintenance = $now - (int) get_option('delonixpe_maintenance_last_run', 0) > 3600;
+            if (!empty($wpdb->last_error)) { return; }
+            $images = $now - (int) get_option('delonixpe_image_queue_last_run', 0) > 180 && DELONIXPE_Image_Queue::pending_count() > 0;
+            if (!empty($wpdb->last_error) || (!$preload && !$maintenance && !$images)) { return; }
+        } finally {
+            if ($suppress !== null) { $wpdb->suppress_errors($suppress); }
+        }
         $fh = delonixpe_control_open('recovery-dispatch.lock');
         if (!$fh) { return; }
         if (!flock($fh, LOCK_EX | LOCK_NB)) { fclose($fh); return; }
+        $suppress = is_object($wpdb) && method_exists($wpdb, 'suppress_errors') ? $wpdb->suppress_errors(true) : null;
         try {
             // Read the shared throttle under the lock, independent of option caches.
             rewind($fh);
             if ($now - (int) stream_get_contents($fh) < 60) { return; }
-            ftruncate($fh, 0); rewind($fh); fwrite($fh, (string) $now); fflush($fh);
             $token = bin2hex(random_bytes(32));
             update_option('delonixpe_recovery_token', hash('sha256', $token), false);
+            if (!empty($wpdb->last_error)) { return; }
+            ftruncate($fh, 0); rewind($fh); fwrite($fh, (string) $now); fflush($fh);
             update_option('delonixpe_recovery_dispatch', $now, false);
             // Only late maintenance counts, so a quiet site starts from zero; maintenance() clears it.
-            if (self::overdue()) { update_option('delonixpe_recovery_attempts', (int) get_option('delonixpe_recovery_attempts', 0) + 1, false); }
+            if (self::overdue() && empty($wpdb->last_error)) { update_option('delonixpe_recovery_attempts', (int) get_option('delonixpe_recovery_attempts', 0) + 1, false); }
+            if (!empty($wpdb->last_error)) { return; }
             $response = wp_remote_post(admin_url('admin-ajax.php'), array(
                 'timeout' => 0.2, 'blocking' => false, 'redirection' => 0,
                 'sslverify' => apply_filters('https_local_ssl_verify', false), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core/WPML filter, not ours.
                 'body' => array('action' => self::ACTION, 'token' => $token),
             ));
             update_option('delonixpe_recovery_error', is_wp_error($response) ? $response->get_error_message() : '', false);
-        } finally { flock($fh, LOCK_UN); fclose($fh); }
+        } finally {
+            if ($suppress !== null) { $wpdb->suppress_errors($suppress); }
+            flock($fh, LOCK_UN);
+            fclose($fh);
+        }
+    }
+
+    /** Skip shutdown recovery when PHP died fatally or wpdb is already unavailable/errored. */
+    private static function can_dispatch_on_shutdown() {
+        $fatal = error_get_last();
+        if (is_array($fatal) && ($fatal['type'] & (E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR))) {
+            return false;
+        }
+        global $wpdb;
+        if (!isset($wpdb) || !is_object($wpdb)) { return false; }
+        if (property_exists($wpdb, 'ready') && !$wpdb->ready) { return false; }
+        if (!empty($wpdb->last_error)) { return false; }
+        return true;
     }
 
     public function run() {
