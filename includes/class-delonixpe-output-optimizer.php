@@ -86,6 +86,16 @@ class DELONIXPE_Output_Optimizer {
                 if (DELONIXPE_Assets::matches_exclusion($m[0], $lazy_exclusions)) { return $m[0]; }
                 return $this->set_attr($m[0], 'loading', 'lazy');
             }, $html);
+            // Non-autoplay <video> tags (e.g. story modals, product clips) with
+            // preload="metadata" or "auto" can download tens of megabytes during
+            // initial load, starving fonts and tanking Speed Index.
+            $html = $this->preg_cb('/<video\b[^>]*>/i', function($m) use ($lazy_exclusions) {
+                $tag = $m[0];
+                if (preg_match('/\b(?:autoplay|data-no-lazy)\b/i', $tag)) { return $tag; }
+                if (DELONIXPE_Assets::matches_exclusion($tag, $lazy_exclusions)) { return $tag; }
+                if ('none' === strtolower($this->attr($tag, 'preload'))) { return $tag; }
+                return $this->set_attr($tag, 'preload', 'none');
+            }, $html);
         }
         return $html;
     }
