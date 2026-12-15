@@ -4,7 +4,7 @@ Tags: cache, performance, core web vitals, webp, page cache
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -148,6 +148,10 @@ Real-user measurements stay in the site's database. Public RUM submissions use a
 Local RUM is enabled by default and stores sampled Core Web Vitals, the page path, the device class and the cache state in the site database. It can be turned off with the *Real-user monitoring* setting. Suggested privacy policy text is added to **Settings > Privacy**.
 
 == Changelog ==
+
+= 1.0.4 =
+* Fixed CSS URL rebasing in Local Edge so `url(` inside CSS attribute selectors (such as `[style*="url("]`), string literals and comments is never rewritten or allowed to corrupt following stylesheet rules.
+* Bumped the mirrored CSS signature so previously cached stylesheets are rebuilt automatically after updating.
 
 = 1.0.3 =
 * Styled `input[type="password"]` fields consistently with text and number inputs in the admin UI.

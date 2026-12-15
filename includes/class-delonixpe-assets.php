@@ -247,8 +247,9 @@ class DELONIXPE_Assets {
     private function mirror_signature($ext) {
         // The minifier revision rebuilds mirrored copies whose source did not change
         // (2: kept the descendant space before ":is()/:not()/::before";
-        // 3: zero lengths keep their unit, font-display auto/block become swap).
-        $parts = array(defined('DELONIXPE_VERSION') ? DELONIXPE_VERSION : '', $ext, 'min4');
+        // 3: zero lengths keep their unit, font-display auto/block become swap;
+        // 5: ignore url( inside CSS strings, attribute selectors and comments).
+        $parts = array(defined('DELONIXPE_VERSION') ? DELONIXPE_VERSION : '', $ext, 'min5');
         if ('css' === $ext) {
             foreach (array('asset_minify_css', 'font_display_swap', 'image_delivery') as $key) {
                 $parts[] = (int) DELONIXPE_Settings::get($key);
@@ -260,6 +261,13 @@ class DELONIXPE_Assets {
         }
         return implode('|', $parts);
     }
+
+    /**
+     * Single-pass CSS tokenizer for url() functions: consumes comments and
+     * quoted strings verbatim so substrings like [style*="url("] or
+     * content:"url(x)" are never rewritten as relative URLs.
+     */
+    const CSS_URL_PATTERN = '~(?:/\*.*?\*/|"(?:\\\\.|[^"\\\\\r\n])*"|\'(?:\\\\.|[^\'\\\\\r\n])*\'|(?<![a-zA-Z0-9_-])url\(\s*(?:"((?:\\\\.|[^"\\\\\r\n])*)"|\'((?:\\\\.|[^\'\\\\\r\n])*)\'|([^\s"\'(){};]+))\s*\))~is';
 
     private $last_written_file = '';
 
@@ -296,8 +304,10 @@ class DELONIXPE_Assets {
      */
     private function mirror_css_asset_urls( $css ) {
         if ( ! DELONIXPE_Settings::get( 'asset_edge' ) ) { return $css; }
-        $rewritten = preg_replace_callback( '/url\(\s*([\"\']?)([^\)\"\']+)\1\s*\)/i', function ( $m ) {
-            $raw = html_entity_decode( trim( $m[2] ), ENT_QUOTES | ENT_HTML5 );
+        $rewritten = preg_replace_callback( self::CSS_URL_PATTERN, function ( $m ) {
+            if ( ! isset( $m[1] ) && ! isset( $m[2] ) && ! isset( $m[3] ) ) { return $m[0]; }
+            $raw = isset( $m[3] ) && '' !== $m[3] ? $m[3] : ( isset( $m[2] ) && '' !== $m[2] ? $m[2] : ( isset( $m[1] ) ? $m[1] : '' ) );
+            $raw = html_entity_decode( trim( $raw ), ENT_QUOTES | ENT_HTML5 );
             if ( $raw === '' || preg_match( '#^(data:|\#|var\()#i', $raw ) ) { return $m[0]; }
             if ( ! preg_match( '/\.(woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg)(\?.*)?$/i', $raw ) ) { return $m[0]; }
             if ( ! delonixpe_same_origin_url( $raw ) ) { return $m[0]; }
@@ -320,8 +330,10 @@ class DELONIXPE_Assets {
             return '@import url("' . esc_url_raw($resolved) . '")';
         }, $css);
         if (!is_string($imports_rebased)) { return false; }
-        $urls_rebased = preg_replace_callback('/url\(([^)]+)\)/i', function($m) use ($base) {
-            $raw = trim($m[1], " \t\n\r\0\x0B\"'");
+        $urls_rebased = preg_replace_callback(self::CSS_URL_PATTERN, function($m) use ($base) {
+            if (!isset($m[1]) && !isset($m[2]) && !isset($m[3])) { return $m[0]; }
+            $raw = isset($m[3]) && '' !== $m[3] ? $m[3] : (isset($m[2]) && '' !== $m[2] ? $m[2] : (isset($m[1]) ? $m[1] : ''));
+            $raw = trim($raw);
             if ($raw === '' || preg_match('#^(data:|https?:|//|/|\#|var\()#i', $raw)) { return $m[0]; }
             $resolved = $this->resolve_relative_url($base, $raw);
             if (preg_match('/\.(woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg)(\?.*)?$/i', $resolved) && delonixpe_same_origin_url($resolved)) {
