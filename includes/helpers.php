@@ -561,19 +561,47 @@ function delonixpe_sbp_hmac( $value, $label = 'strong-bot-puzzle' ) {
     return hash_hmac( 'sha256', (string) $value, hash( 'sha256', $key . '|' . $salt . '|' . $label ) );
 }
 
-/** Validate the puzzle's v3 verification cookie the way SBP_Challenge::is_verified() does. */
+/** Network hash matching DELOSEAG_Pro_Challenge / SBP_Utils::net_hash() without error silencing. */
+function delonixpe_sbp_net_hash( $ip, $mode, $label = 'strong-bot-puzzle' ) {
+    $prefix = array(
+        'exact'   => array( 32, 128 ),
+        'network' => array( 24, 64 ),
+        'wide'    => array( 16, 32 ),
+    );
+    if ( ! isset( $prefix[ $mode ] ) ) { return 'any'; }
+    $ip = (string) $ip;
+    $bin = filter_var( $ip, FILTER_VALIDATE_IP ) ? inet_pton( $ip ) : false;
+    if ( false === $bin ) { $bin = ''; }
+    $bits = 4 === strlen( $bin ) ? $prefix[ $mode ][0] : $prefix[ $mode ][1];
+    $net = '' === $bin ? '' : (string) substr( $bin, 0, intdiv( $bits, 8 ) );
+    return substr( delonixpe_sbp_hmac( 'net|' . $mode . '|' . bin2hex( $net ), $label ), 0, 16 );
+}
+
+/** Validate the gate's v3 or network-bound v4 verification cookie before WordPress loads. */
 function delonixpe_sbp_cookie_valid( $gate, $now = null ) {
     $name = (string) delonixpe_array_get( $gate, 'cookie', 'sbp_verified' );
     $parts = explode( '.', trim( delonixpe_cookie( $name ) ) );
-    if ( 4 !== count( $parts ) ) { return false; }
-    list( $version, $expiry, $ua_hash, $sig ) = $parts;
     $now = $now === null ? time() : (int) $now;
-    if ( 'v3' !== $version || $now > (int) $expiry ) { return false; }
     $ua = delonixpe_sbp_user_agent();
     if ( null === $ua ) { return false; }
     // Security Agent signs with its own label; a config written before that key existed is the old puzzle's.
     $label = (string) delonixpe_array_get( $gate, 'secret_label', 'strong-bot-puzzle' );
-    if ( ! hash_equals( substr( delonixpe_sbp_hmac( 'ua|' . $ua, $label ), 0, 20 ), (string) $ua_hash ) ) { return false; }
+    $expected_ua = substr( delonixpe_sbp_hmac( 'ua|' . $ua, $label ), 0, 20 );
+    $verify_all = ! empty( $gate['verify_all'] );
+
+    if ( 6 === count( $parts ) && 'v4' === $parts[0] ) {
+        list( , $expiry, $level, $net, $ua_hash, $sig ) = $parts;
+        if ( $now > (int) $expiry || ! in_array( $level, array( 'h', 'p' ), true ) ) { return false; }
+        if ( ! hash_equals( delonixpe_sbp_hmac( 'cookie|v4|' . $expiry . '|' . $level . '|' . $net . '|' . $ua_hash, $label ), (string) $sig ) ) { return false; }
+        $bind = (string) delonixpe_array_get( $gate, 'verify_bind', 'wide' );
+        if ( ! hash_equals( $expected_ua, (string) $ua_hash ) || ! hash_equals( delonixpe_sbp_net_hash( delonixpe_sbp_client_ip( $gate ), $bind, $label ), (string) $net ) ) { return false; }
+        return 'h' === $level || ! $verify_all;
+    }
+
+    if ( 4 !== count( $parts ) || $verify_all ) { return false; }
+    list( $version, $expiry, $ua_hash, $sig ) = $parts;
+    if ( 'v3' !== $version || $now > (int) $expiry ) { return false; }
+    if ( ! hash_equals( $expected_ua, (string) $ua_hash ) ) { return false; }
     return hash_equals( delonixpe_sbp_hmac( 'cookie|v3|' . $expiry . '|' . $ua_hash, $label ), (string) $sig );
 }
 

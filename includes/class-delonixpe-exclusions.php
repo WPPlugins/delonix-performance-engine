@@ -29,6 +29,7 @@ class DELONIXPE_Exclusions {
             '?preview='       => __( 'Post preview', 'delonix-performance-engine' ),
             '?customize_changeset_uuid=' => __( 'Customizer preview', 'delonix-performance-engine' ),
             '?sbp=' => __( 'Bot puzzle verification endpoint', 'delonix-performance-engine' ),
+            '?deloseag=' => __( 'Security Agent verification endpoint', 'delonix-performance-engine' ),
         );
     }
 
@@ -38,8 +39,9 @@ class DELONIXPE_Exclusions {
             'wordpress_logged_in_', 'wordpress_sec_', 'wp-postpass_', 'comment_author_',
             'woocommerce_items_in_cart', 'woocommerce_cart_hash', 'wp_woocommerce_session_', 'woocommerce_recently_viewed',
             'edd_items_in_cart', 'PHPSESSID',
-            // Delonix Behavior Intelligence: an administrator recording a session sees a toolbar.
-            'delonix_bi_rec',
+            // Delonix Behavior Intelligence (and pre-rebrand Imaginit Behavior Intelligence):
+            // an administrator recording a session sees a toolbar.
+            'delonix_bi_rec', 'imaginit_bi_rec',
         );
     }
 
@@ -52,9 +54,9 @@ class DELONIXPE_Exclusions {
     public static function safe_cookie_prefixes() {
         return array(
             'sbp_',
-            // Delonix Security Agent (the puzzle's successor) and Delonix Behavior
-            // Intelligence's visitor and session IDs: same reason, same effect.
-            'deloseag_', 'delonix_bi_vid', 'delonix_bi_sid',
+            // Delonix Security Agent (the puzzle's successor) and Delonix / Imaginit
+            // Behavior Intelligence's visitor and session IDs: same reason, same effect.
+            'deloseag_', 'delonix_bi_vid', 'delonix_bi_sid', 'imaginit_bi_vid', 'imaginit_bi_sid',
             // Analytics and ad-network visitor IDs that scripts set on the first page
             // view. Treated as unknown, they sent every visitor's second page and
             // onward past the cache. None of them changes the HTML.
@@ -138,7 +140,7 @@ class DELONIXPE_Exclusions {
             if (is_array($stored) && isset($stored['paths'])) { return $stored; }
             // Labels are translated, and translations cannot load before init.
             $core = array();
-            foreach (array('/wp-admin/', '/wp-login.php', '/wp-json/', '/xmlrpc.php', '/wp-cron.php', '/wp-signup.php', '/wp-activate.php', '?preview=', '?customize_changeset_uuid=', '?sbp=') as $pattern) {
+            foreach (array('/wp-admin/', '/wp-login.php', '/wp-json/', '/xmlrpc.php', '/wp-cron.php', '/wp-signup.php', '/wp-activate.php', '?preview=', '?customize_changeset_uuid=', '?sbp=', '?deloseag=') as $pattern) {
                 $core[] = array('pattern' => $pattern, 'source' => '');
             }
             return array('paths' => $core, 'built' => 0, 'pending' => true);

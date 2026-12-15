@@ -15,6 +15,7 @@ class DELONIXPE_Compat {
         if (defined('DIVI_VERSION') || defined('ET_CORE_VERSION')) { $found['divi'] = 'Divi'; }
         if (defined('ICL_SITEPRESS_VERSION')) { $found['wpml'] = 'WPML'; }
         if (function_exists('pll_current_language')) { $found['polylang'] = 'Polylang'; }
+        if (defined('DELOSEAG_VERSION')) { $found['delonix-security-agent'] = 'Delonix Security Agent'; }
         if (defined('SBP_VERSION') || class_exists('Strong_Bot_Puzzle')) { $found['strong-bot-puzzle'] = 'Delonix Strong Bot Puzzle'; }
         return $found;
     }
@@ -112,12 +113,17 @@ class DELONIXPE_Compat {
 
     /** Set while the puzzle is being deactivated: its constants are still defined in that request. */
     public static $guard_forced_off = false;
+    /** Set while Security Agent Pro is being deactivated so verify_all falls back immediately. */
+    public static $pro_guard_forced_off = false;
 
     public static function plugin_toggled($plugin) {
         $plugin = (string) $plugin;
         // Exact folder for Security Agent: its Pro add-on going away does not remove the gate.
         if ((0 === strpos($plugin, 'delonix-security-agent/') || false !== strpos($plugin, 'strong-bot-puzzle')) && 'deactivated_plugin' === current_action()) {
             self::$guard_forced_off = true;
+        }
+        if (0 === strpos($plugin, 'delonix-security-agent-pro/') && 'deactivated_plugin' === current_action()) {
+            self::$pro_guard_forced_off = true;
         }
         DELONIXPE_Dropin_Manager::sync_config();
     }
@@ -195,9 +201,18 @@ class DELONIXPE_Compat {
         $sbp = get_option($guard['settings'], array());
         $sbp = is_array($sbp) ? $sbp : array();
         $proxies = preg_split('/[\r\n,]+/', (string) delonixpe_array_get($sbp, 'trusted_proxies', ''));
+        $pro_guard = 'delonix-security-agent' === $guard['label']
+            ? ( ! self::$pro_guard_forced_off && class_exists( 'DELOSEAG_Pro_License' ) && method_exists( 'DELOSEAG_Pro_License', 'is_pro' ) && DELOSEAG_Pro_License::is_pro() )
+            : true;
+        $verify_bind = (string) delonixpe_array_get( $sbp, 'verify_bind', 'wide' );
+        if ( ! in_array( $verify_bind, array( 'wide', 'network', 'exact', 'off' ), true ) ) {
+            $verify_bind = 'wide';
+        }
         $gate = array(
             'cookie'           => $guard['cookie'],
             'secret_label'     => $guard['label'],
+            'verify_all'       => $pro_guard && ! empty( $sbp['verify_all'] ),
+            'verify_bind'      => $verify_bind,
             'trust_cloudflare' => !array_key_exists('trust_cloudflare', $sbp) || !empty($sbp['trust_cloudflare']),
             'trusted_proxies'  => array_values(array_filter(array_map('trim', (array) $proxies), static function ($ip) { return $ip !== '' && 0 !== strpos($ip, '#'); })),
             'proxy_header'     => (string) delonixpe_array_get($sbp, 'proxy_header', 'X-Forwarded-For'),

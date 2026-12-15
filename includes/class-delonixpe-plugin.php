@@ -6,7 +6,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class DELONIXPE_Plugin {
     /** Bump when installs must re-run upgrade work (tables, drop-in config). */
-    const DB_SCHEMA = 6; // 6: cache keys read the sanitized request. 5: re-sync drop-in config so new safe cookie prefixes (sbjs_) reach advanced-cache.php.
+    const DB_SCHEMA = 7; // 7: re-sync drop-in config for imaginit_bi_* safe cookies, ?deloseag= exclusion and Security Agent v4 gate cookies.
 
     private static $instance;
     private $store;
@@ -71,7 +71,7 @@ class DELONIXPE_Plugin {
         // the puzzle's settings or weekly crawler IP lists change.
         add_action( 'activated_plugin', array( 'DELONIXPE_Compat', 'plugin_toggled' ), 60, 1 );
         add_action( 'deactivated_plugin', array( 'DELONIXPE_Compat', 'plugin_toggled' ), 60, 1 );
-        foreach ( array( 'sbp_settings', 'sbp_crawler_ranges', 'deloseag_settings', 'deloseag_crawler_ranges' ) as $sbp_option ) {
+        foreach ( array( 'sbp_settings', 'sbp_crawler_ranges', 'deloseag_settings', 'deloseag_crawler_ranges', 'deloseag_pro_license' ) as $sbp_option ) {
             add_action( 'update_option_' . $sbp_option, array( 'DELONIXPE_Dropin_Manager', 'sync_config' ), 20, 0 );
             add_action( 'add_option_' . $sbp_option, array( 'DELONIXPE_Dropin_Manager', 'sync_config' ), 20, 0 );
         }
