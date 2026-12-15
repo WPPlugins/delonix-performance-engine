@@ -3,7 +3,7 @@
  * Plugin Name: Delonix Performance Engine
  * Plugin URI: https://delonix.biz/products/performance-engine
  * Description: Self-hosted WordPress performance engine with device-aware full-page caching, responsive WebP delivery, Local Edge, local RUM and compatibility guards.
- * Version: 1.0.6
+ * Version: 1.0.7
  * Author: Delonix
  * Author URI: https://delonix.biz/
  * License: GPLv2 or later
@@ -32,7 +32,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-const DELONIXPE_VERSION = '1.0.6';
+const DELONIXPE_VERSION = '1.0.7';
 define('DELONIXPE_FILE', __FILE__);
 define('DELONIXPE_DIR', plugin_dir_path(__FILE__));
 define('DELONIXPE_URL', plugin_dir_url(__FILE__));

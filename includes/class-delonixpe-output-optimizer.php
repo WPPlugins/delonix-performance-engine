@@ -181,8 +181,22 @@ class DELONIXPE_Output_Optimizer {
             }
         }
 
-        if ($allow_picture && !$is_motion && !$this->attr($tag, 'data-delonixpe-precision') && DELONIXPE_Settings::get('image_delivery', 1) && DELONIXPE_Settings::get('nextgen_markup') && preg_match('/\.(jpe?g|png)(\?.*)?$/i', $src)) {
-            $formats = method_exists( $this->images, 'preferred_format_order' ) ? $this->images->preferred_format_order( $src ) : DELONIXPE_Images::enabled_formats();
+        $srcset_attr = $this->attr($tag, 'srcset');
+        $has_legacy_src = (bool) preg_match('/\.(jpe?g|png)(\?.*)?$/i', $src);
+        $legacy_srcset_urls = array();
+        if ($srcset_attr !== '') {
+            foreach (explode(',', $srcset_attr) as $candidate) {
+                $bits = preg_split('/\s+/', trim($candidate), 2);
+                if (!empty($bits[0]) && preg_match('/\.(jpe?g|png)(\?.*)?$/i', $bits[0])) {
+                    $legacy_srcset_urls[] = $bits[0];
+                }
+            }
+        }
+
+        if ($allow_picture && !$is_motion && !$this->attr($tag, 'data-delonixpe-precision') && DELONIXPE_Settings::get('image_delivery', 1) && DELONIXPE_Settings::get('nextgen_markup') && ($has_legacy_src || $legacy_srcset_urls)) {
+            $probe_src = $has_legacy_src ? $src : $legacy_srcset_urls[0];
+            $formats = method_exists( $this->images, 'preferred_format_order' ) ? $this->images->preferred_format_order( $probe_src ) : DELONIXPE_Images::enabled_formats();
+            if ( ! $formats ) { $formats = DELONIXPE_Images::enabled_formats(); }
             $sources = '';
             $sizes = $this->attr($tag, 'sizes');
             $sizes_attr = $sizes ? ' sizes="' . esc_attr($sizes) . '"' : '';
@@ -195,6 +209,15 @@ class DELONIXPE_Output_Optimizer {
                     if ( null === $first ) { $first = array( $format, $variant ); }
                 }
             }
+            if ( $legacy_srcset_urls && method_exists( $this->images, 'queue_missing_conversion' ) && method_exists( $this->images, 'variant_url' ) ) {
+                foreach ( $legacy_srcset_urls as $legacy_url ) {
+                    $has_variant = false;
+                    foreach ( DELONIXPE_Images::enabled_formats() as $format ) {
+                        if ( $this->images->variant_url( $legacy_url, $format ) ) { $has_variant = true; break; }
+                    }
+                    if ( ! $has_variant ) { $this->images->queue_missing_conversion( $legacy_url ); }
+                }
+            }
             if ( $sources ) {
                 $this->picture_built($tag, $src, $first, $sizes, $state);
                 if (delonixpe_same_origin_url($identity_src)) { $tag = $this->set_attr($tag, 'data-delonixpe-origin-src', $identity_src); }
@@ -203,7 +226,10 @@ class DELONIXPE_Output_Optimizer {
             // No next-gen copy yet: queue one. Covers files the media-library batch
             // never sees, such as Elementor's uploads/elementor/thumbs crops.
             if ( method_exists( $this->images, 'queue_missing_conversion' ) ) {
-                $this->images->queue_missing_conversion( $identity_src );
+                if ( $has_legacy_src ) { $this->images->queue_missing_conversion( $identity_src ); }
+                foreach ( $legacy_srcset_urls as $legacy_url ) {
+                    $this->images->queue_missing_conversion( $legacy_url );
+                }
             }
         }
         return $tag;
