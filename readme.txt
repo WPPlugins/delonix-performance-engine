@@ -4,7 +4,7 @@ Tags: cache, performance, core web vitals, webp, page cache
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.9
+Stable tag: 1.0.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -148,6 +148,9 @@ Real-user measurements stay in the site's database. Public RUM submissions use a
 Local RUM is enabled by default and stores sampled Core Web Vitals, the page path, the device class and the cache state in the site database. It can be turned off with the *Real-user monitoring* setting. Suggested privacy policy text is added to **Settings > Privacy**.
 
 == Changelog ==
+
+= 1.0.10 =
+* Fixed empty theme `<picture>` wrappers (containing only an `<img>` and no `<source>` elements): unconverted JPEG/PNG images inside them are now queued for conversion instead of being counted as 100% cached, and next-gen `<source>` elements are injected directly inside the existing `<picture>` once ready.
 
 = 1.0.9 =
 * Progressive non-blocking image rendering: each page render now stays inside a 350ms image budget and a 30-item queue cap. Images without WebP copies yet serve their original file right away and queue cleanly for background conversion instead of stalling the visitor.

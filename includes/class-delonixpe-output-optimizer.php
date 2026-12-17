@@ -150,8 +150,9 @@ class DELONIXPE_Output_Optimizer {
 
         $html = $this->preg_cb('#<picture\b[^>]*>.*?</picture>|<img\b[^>]*>#is', function($m) use (&$count, $eager_count, &$state, $path, $device) {
             if (0 === stripos($m[0], '<picture')) {
-                $block = $this->preg_cb('/<img\b[^>]*>/i', function($im) use (&$count, $eager_count, &$state, $path, $device) {
-                    return $this->optimize_img_tag($im[0], $count, $eager_count, $state, false, $path, $device);
+                $picture_mode = false === stripos($m[0], '<source') ? 'inject' : false;
+                $block = $this->preg_cb('/<img\b[^>]*>/i', function($im) use (&$count, $eager_count, &$state, $picture_mode, $path, $device) {
+                    return $this->optimize_img_tag($im[0], $count, $eager_count, $state, $picture_mode, $path, $device);
                 }, $m[0]);
                 return $this->finish_picture($block);
             }
@@ -330,7 +331,9 @@ class DELONIXPE_Output_Optimizer {
                 if ($track_image) { $this->readiness['images_ready']++; }
                 $this->picture_built($tag, $src, $first, $sizes, $state);
                 if (delonixpe_same_origin_url($identity_src)) { $tag = $this->set_attr($tag, 'data-delonixpe-origin-src', $identity_src); }
-                return '<picture class="delonixpe-picture">' . $sources . $tag . '</picture>';
+                return 'inject' === $allow_picture
+                    ? ( $sources . $tag )
+                    : ( '<picture class="delonixpe-picture">' . $sources . $tag . '</picture>' );
             }
             // No next-gen copy yet: queue one. Covers files the media-library batch
             // never sees, such as Elementor's uploads/elementor/thumbs crops.
