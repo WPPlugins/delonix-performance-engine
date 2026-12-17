@@ -4,7 +4,7 @@ Tags: cache, performance, core web vitals, webp, page cache
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.7
+Stable tag: 1.0.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -148,6 +148,10 @@ Real-user measurements stay in the site's database. Public RUM submissions use a
 Local RUM is enabled by default and stores sampled Core Web Vitals, the page path, the device class and the cache state in the site database. It can be turned off with the *Real-user monitoring* setting. Suggested privacy policy text is added to **Settings > Privacy**.
 
 == Changelog ==
+
+= 1.0.8 =
+* Fixed site-wide slowdowns during page cache generation: gzip/Brotli compression, ETag hashing, and temp file writes now run outside the global publication lock, snapshot reads retry briefly instead of turning concurrent hits into false misses, and regeneration lock claims no longer block on the publication lock.
+* Stale cached pages are now served immediately to visitors while queued for background revalidation through the minute runner (even when full warmup is disabled), and concurrent cold-miss requests wait up to 3 seconds for the active renderer instead of stampeding.
 
 = 1.0.7 =
 * Images whose `src` is already WebP/AVIF but whose `srcset` still lists legacy JPEG or PNG crops are now wrapped in `<picture>` with next-gen sources, and unconverted legacy `srcset` candidates are queued for background conversion.

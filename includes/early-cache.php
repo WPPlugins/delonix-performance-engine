@@ -121,10 +121,16 @@ if ( ! function_exists( 'delonixpe_early_cache_serve' ) ) {
         }
 
         if (!$fresh) {
-            $lock = rtrim($config['locks_dir'],'/') . '/' . sha1($key) . '.lock';
-            if (delonixpe_claim_regen_lock($lock, $now)) {
-                define('DELONIXPE_REGEN_LOCK',$lock);
-                return; // this request regenerates; concurrent requests get stale.
+            if (delonixpe_server_text('HTTP_X_DELONIXPE_WARMUP') !== '') {
+                $lock = rtrim($config['locks_dir'], '/') . '/' . sha1($key) . '.lock';
+                if (delonixpe_claim_regen_lock($lock, $now)) {
+                    define('DELONIXPE_REGEN_LOCK', $lock);
+                    return; // Background warmer regenerates the stale entry.
+                }
+            } else {
+                $revalidate_url = !empty($meta['url']) ? (string) $meta['url'] : ($scheme . '://' . $host . $path);
+                $revalidate_device = !empty($meta['device']) ? (string) $meta['device'] : delonixpe_current_device_bucket();
+                delonixpe_enqueue_revalidate($key, $revalidate_url, $revalidate_device);
             }
         }
 

@@ -796,8 +796,9 @@ function delonixpe_claim_regen_lock($lock, $now = null) {
     $fh = delonixpe_control_open('regen-' . sha1($lock) . '.lock');
     if (!$fh) { return false; }
     if (!flock($fh, LOCK_EX | LOCK_NB)) { fclose($fh); return false; }
-    $epoch = delonixpe_cache_transaction(static function () { return delonixpe_cache_epoch(); });
-    if ($epoch === false) { fclose($fh); return false; }
+    // epoch is replaced via atomic rename, so a plain read is atomic; put()
+    // re-checks it under the publication lock before publishing.
+    $epoch = delonixpe_cache_epoch();
     $GLOBALS['delonixpe_regen_handles'][$lock] = array($fh, $epoch);
     // PHP closes the handle after output-buffer shutdown. An early shutdown
     // callback would release it before WordPress publishes its captured HTML.
@@ -846,7 +847,17 @@ function delonixpe_accepts_encoding($accept, $encoding) {
 function delonixpe_cache_snapshot($base) {
     $fh = delonixpe_control_open('publication.lock');
     if (!$fh) { return false; }
-    if (!flock($fh, LOCK_SH | LOCK_NB)) { fclose($fh); return false; }
+    // Brief non-blocking retry so concurrent writers finishing a short rename
+    // transaction do not turn cached hits into false misses and full renders.
+    $locked = flock($fh, LOCK_SH | LOCK_NB);
+    if (!$locked) {
+        $deadline = microtime(true) + 0.15;
+        do {
+            usleep(5000);
+            $locked = flock($fh, LOCK_SH | LOCK_NB);
+        } while (!$locked && microtime(true) < $deadline);
+    }
+    if (!$locked) { fclose($fh); return false; }
     try {
         $meta = json_decode((string) delonixpe_read($base . '.json'), true);
         if (!is_array($meta) || !isset($meta['format']) || $meta['format'] !== 2) { return false; }
@@ -859,6 +870,72 @@ function delonixpe_cache_snapshot($base) {
         if ($body === false || ($encoding === '' && strlen($body) !== (int) delonixpe_array_get($meta, 'bytes', -1))) { return false; }
         return array('meta' => $meta, 'body' => $body, 'encoding' => $encoding);
     } finally { flock($fh, LOCK_UN); fclose($fh); }
+}
+
+/** Directory holding one-file-per-key markers for background stale revalidation. */
+function delonixpe_revalidate_dir() {
+    return delonixpe_control_dir() . '/revalidate';
+}
+
+/** Queue a stale cache entry for background revalidation; deduped by exclusive create. */
+function delonixpe_enqueue_revalidate($key, $url, $device = '') {
+    $key = (string) $key;
+    $url = (string) $url;
+    if ($key === '' || $url === '') { return false; }
+    $dir = delonixpe_revalidate_dir();
+    if (!delonixpe_mkdir($dir)) { return false; }
+    $file = $dir . '/' . sha1($key) . '.json';
+    $fh = delonixpe_open($file, 'x');
+    if (!$fh) { return false; }
+    $payload = array(
+        'key'    => $key,
+        'url'    => $url,
+        'device' => (string) $device,
+        'queued' => time(),
+    );
+    $encoded = function_exists('wp_json_encode') ? wp_json_encode($payload) : json_encode($payload);
+    if (is_string($encoded) && $encoded !== '') {
+        fwrite($fh, $encoded);
+    }
+    fclose($fh);
+    return true;
+}
+
+/** True when at least one background revalidation marker is waiting. */
+function delonixpe_revalidate_has_pending() {
+    $dir = delonixpe_revalidate_dir();
+    if (!is_dir($dir)) { return false; }
+    $names = delonixpe_scandir($dir);
+    if (!is_array($names)) { return false; }
+    foreach ($names as $name) {
+        if (substr($name, -5) === '.json') { return true; }
+    }
+    return false;
+}
+
+/** Read and remove up to $limit pending revalidation markers. */
+function delonixpe_drain_revalidate($limit = 50) {
+    $dir = delonixpe_revalidate_dir();
+    if (!is_dir($dir)) { return array(); }
+    $names = delonixpe_scandir($dir);
+    if (!is_array($names)) { return array(); }
+    $limit = max(1, (int) $limit);
+    $items = array();
+    foreach ($names as $name) {
+        if (count($items) >= $limit) { break; }
+        if (substr($name, -5) !== '.json') { continue; }
+        $file = $dir . '/' . $name;
+        $raw = delonixpe_read($file);
+        delonixpe_unlink($file);
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($data) || empty($data['url']) || !is_string($data['url'])) { continue; }
+        $items[] = array(
+            'key'    => isset($data['key']) ? (string) $data['key'] : '',
+            'url'    => $data['url'],
+            'device' => isset($data['device']) ? (string) $data['device'] : '',
+        );
+    }
+    return $items;
 }
 
 /**
@@ -1205,18 +1282,28 @@ function delonixpe_fs_delete( $file ) {
 }
 
 /**
- * Write a temp file next to $file, then rename it into place. The rename has
- * to be PHP's own: WP_Filesystem::move() deletes the destination before
- * moving, which would leave wp-config.php, .htaccess or the cache drop-in
- * missing for concurrent requests.
+ * Write $contents to a sibling temp file next to $file and verify its byte length.
+ * Returns the temp path on success, or false on failure (cleaning up on error).
  */
-function delonixpe_atomic_write($file, $contents) {
+function delonixpe_write_temp($file, $contents) {
     $dir = dirname($file);
     if (!is_dir($dir) && !wp_mkdir_p($dir)) { return false; }
     $tmp = $file . '.' . uniqid('tmp', true);
     if (!delonixpe_fs_put($tmp, $contents, 0644)) { delonixpe_fs_delete($tmp); return false; }
     clearstatcache(true, $tmp);
     if (delonixpe_bytes($tmp) !== strlen((string) $contents)) { delonixpe_fs_delete($tmp); return false; }
+    return $tmp;
+}
+
+/**
+ * Write a temp file next to $file, then rename it into place. The rename has
+ * to be PHP's own: WP_Filesystem::move() deletes the destination before
+ * moving, which would leave wp-config.php, .htaccess or the cache drop-in
+ * missing for concurrent requests.
+ */
+function delonixpe_atomic_write($file, $contents) {
+    $tmp = delonixpe_write_temp($file, $contents);
+    if ($tmp === false) { return false; }
     // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- atomic replace, see above.
     if (delonixpe_rename($tmp, $file)) { return true; }
     delonixpe_fs_delete($tmp);

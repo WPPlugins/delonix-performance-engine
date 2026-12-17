@@ -68,15 +68,19 @@ class DELONIXPE_Warmer {
         return $schedules;
     }
 
-    /** Keeps the minute runner scheduled while warmup is on, and removes it when warmup is off. */
+    /** Keeps the minute runner scheduled while warmup or page-cache revalidation is on. */
     public static function ensure_cron() {
         if (!self::enabled()) {
             if (function_exists('wp_clear_scheduled_hook')) {
-                wp_clear_scheduled_hook(self::RUN_HOOK);
                 wp_clear_scheduled_hook(self::KICK_HOOK);
                 wp_clear_scheduled_hook(self::SEED_HOOK);
+                if (!self::revalidate_enabled()) {
+                    wp_clear_scheduled_hook(self::RUN_HOOK);
+                }
             }
-            return;
+            if (!self::revalidate_enabled()) {
+                return;
+            }
         }
         if (function_exists('wp_schedule_event') && function_exists('wp_next_scheduled') && !wp_next_scheduled(self::RUN_HOOK)) {
             wp_schedule_event(time() + 60, self::SCHEDULE, self::RUN_HOOK);
@@ -257,6 +261,11 @@ class DELONIXPE_Warmer {
         return DELONIXPE_Settings::get('warmup_enabled') && DELONIXPE_Settings::get('page_cache');
     }
 
+    /** Background revalidation of stale entries runs whenever page caching is on. */
+    public static function revalidate_enabled() {
+        return (bool) DELONIXPE_Settings::get('page_cache');
+    }
+
     /**
      * Handler of the legacy warm event. 'home' renders the home page's buckets
      * right away (one page, used on a fresh install); a post id queues that
@@ -389,15 +398,32 @@ class DELONIXPE_Warmer {
     public static function run_batch($batch = null, $time_budget = null) {
         $stats = array('claimed' => 0, 'completed' => 0, 'failed' => 0, 'skipped' => 0, 'renders' => 0, 'stopped' => '');
         if (!self::enabled()) {
-            if (function_exists('wp_clear_scheduled_hook')) { wp_clear_scheduled_hook(self::RUN_HOOK); }
-            $stats['stopped'] = 'disabled';
-            return $stats;
+            if (!self::revalidate_enabled()) {
+                if (function_exists('wp_clear_scheduled_hook')) { wp_clear_scheduled_hook(self::RUN_HOOK); }
+                $stats['stopped'] = 'disabled';
+                return $stats;
+            }
+            if (!function_exists('delonixpe_revalidate_has_pending') || !delonixpe_revalidate_has_pending()) {
+                $stats['stopped'] = 'idle';
+                return $stats;
+            }
+            return self::run_revalidate_batch($batch, $time_budget);
         }
         update_option('delonixpe_preload_last_run', time(), false);
         if (self::overloaded()) { $stats['stopped'] = 'load'; return $stats; }
         if (!self::lock()) { $stats['stopped'] = 'locked'; return $stats; }
         try {
             if (!DELONIXPE_Preload_Queue::ensure_table()) { $stats['stopped'] = 'database'; return $stats; }
+            if (function_exists('delonixpe_revalidate_has_pending') && delonixpe_revalidate_has_pending()) {
+                $pending = delonixpe_drain_revalidate(50);
+                $revalidate_urls = array();
+                foreach ($pending as $item) {
+                    if (!empty($item['url'])) { $revalidate_urls[] = $item['url']; }
+                }
+                if ($revalidate_urls) {
+                    DELONIXPE_Preload_Queue::add($revalidate_urls, 1);
+                }
+            }
             $batch  = max(1, (int) ($batch === null ? apply_filters('delonixpe_preload_batch', self::BATCH) : $batch));
             $budget = max(1, (int) ($time_budget === null ? self::PRELOAD_TIME_BUDGET : $time_budget));
             $limit  = (int) ini_get('max_execution_time');
@@ -464,6 +490,77 @@ class DELONIXPE_Warmer {
             }
         } finally {
             if (!empty($unworked)) { DELONIXPE_Preload_Queue::release(array_keys($unworked)); }
+            self::unlock();
+        }
+        return $stats;
+    }
+
+    /**
+     * Revalidate stale cache entries queued by visitors when full warmup is off.
+     *
+     * @return array{claimed:int,completed:int,failed:int,skipped:int,renders:int,stopped:string}
+     */
+    private static function run_revalidate_batch($batch = null, $time_budget = null) {
+        $stats = array('claimed' => 0, 'completed' => 0, 'failed' => 0, 'skipped' => 0, 'renders' => 0, 'stopped' => '');
+        if (self::overloaded()) { $stats['stopped'] = 'load'; return $stats; }
+        if (!self::lock()) { $stats['stopped'] = 'locked'; return $stats; }
+        $unworked = array();
+        try {
+            $batch  = max(1, (int) ($batch === null ? apply_filters('delonixpe_preload_batch', self::BATCH) : $batch));
+            $budget = max(1, (int) ($time_budget === null ? self::PRELOAD_TIME_BUDGET : $time_budget));
+            $limit  = (int) ini_get('max_execution_time');
+            if ($limit > 0) { $budget = max(1, min($budget, $limit - 5)); }
+            $deadline   = microtime(true) + $budget;
+            $delay_ms   = max(0, (int) apply_filters('delonixpe_preload_delay_ms', 500));
+            $store      = class_exists('DELONIXPE_Cache_Store') ? new DELONIXPE_Cache_Store() : null;
+            $exclusions = (array) DELONIXPE_Settings::get('warmup_exclusions', array());
+
+            $items = delonixpe_drain_revalidate($batch);
+            $stats['claimed'] = count($items);
+            foreach ($items as $idx => $item) { $unworked[$idx] = $item; }
+            $requested = false;
+            foreach ($items as $idx => $item) {
+                if (microtime(true) >= $deadline) { $stats['stopped'] = 'time'; break; }
+                if (self::overloaded()) { $stats['stopped'] = 'load'; break; }
+                unset($unworked[$idx]);
+                $url = (string) $item['url'];
+                $parts = wp_parse_url($url);
+                $path  = delonixpe_normalize_path(is_array($parts) && isset($parts['path']) ? $parts['path'] : '/');
+                if ($exclusions && delonixpe_url_matches_any($path, is_array($parts) && isset($parts['query']) ? (string) $parts['query'] : '', $exclusions)) {
+                    $stats['skipped']++;
+                    continue;
+                }
+                $device = in_array($item['device'], array('desktop', 'tablet', 'mobile'), true) ? $item['device'] : '';
+                $devices = $device !== '' ? array($device) : self::devices();
+                $deferred = false;
+                $ok = true;
+                foreach ($devices as $dev) {
+                    if (!DELONIXPE_Cache_Key::build_for($url, $dev)) { continue; }
+                    if (self::is_cached($url, $dev, $store)) { continue; }
+                    $pause = $requested ? $delay_ms / 1000 : 0;
+                    if (microtime(true) + $pause + 1 >= $deadline) { $deferred = true; break; }
+                    if ($pause > 0) { usleep((int) ($pause * 1000000)); }
+                    if (microtime(true) + 1 >= $deadline) { $deferred = true; break; }
+                    $remaining = (int) floor($deadline - microtime(true));
+                    $response  = self::warm_url_device($url, $dev, max(1, min(10, $remaining)));
+                    $requested = true;
+                    $stats['renders']++;
+                    if (is_wp_error($response)) { $ok = false; break; }
+                    $code = is_array($response) && isset($response['response']['code']) ? (int) $response['response']['code'] : 0;
+                    if ($code < 200 || $code >= 300) { $ok = false; break; }
+                }
+                if ($deferred) {
+                    $unworked[$idx] = $item;
+                    $stats['stopped'] = 'time';
+                    break;
+                }
+                if ($ok) { $stats['completed']++; } else { $stats['failed']++; }
+            }
+        } finally {
+            foreach ($unworked as $item) {
+                $key = !empty($item['key']) ? $item['key'] : ($item['url'] . '|' . $item['device']);
+                delonixpe_enqueue_revalidate($key, $item['url'], $item['device']);
+            }
             self::unlock();
         }
         return $stats;

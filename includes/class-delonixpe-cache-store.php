@@ -169,13 +169,83 @@ class DELONIXPE_Cache_Store {
     public function put($key, $html, $ttl, $stale_ttl, $tags = array(), $context = array()) {
         $p = $this->paths($key);
         if (!$p || !delonixpe_claim_regen_lock($p['lock'])) { return false; }
-        return delonixpe_cache_transaction(function () use ($key, $html, $ttl, $stale_ttl, $tags, $context, $p) {
-            if ($GLOBALS['delonixpe_regen_handles'][$p['lock']][1] !== delonixpe_cache_epoch()) { return false; }
-            return $this->put_locked($key, $html, $ttl, $stale_ttl, $tags, $context);
-        });
+        // Compress and write temp files before taking the site-wide lock: readers of
+        // every other page wait on it, so only renames and metadata commits happen inside.
+        $prepared = $this->prepare_files($key, $p, $html, $context);
+        if (!$prepared) { return false; }
+        try {
+            return delonixpe_cache_transaction(function () use ($key, $html, $ttl, $stale_ttl, $tags, $context, $p, &$prepared) {
+                if ($GLOBALS['delonixpe_regen_handles'][$p['lock']][1] !== delonixpe_cache_epoch()) { return false; }
+                return $this->put_locked($key, $html, $ttl, $stale_ttl, $tags, $context, $prepared);
+            });
+        } finally {
+            $this->discard_prepared($prepared);
+        }
     }
 
-    private function put_locked($key, $html, $ttl, $stale_ttl, $tags, $context) {
+    /**
+     * Prepare temp body, precompressed sidecars and ETag outside publication.lock.
+     *
+     * @return array<string,string>|false
+     */
+    private function prepare_files($key, $p, $html, $context) {
+        $this->ensure_dirs();
+        if (!is_dir($p['dir'])) { wp_mkdir_p($p['dir']); }
+        $html_tmp = delonixpe_write_temp($p['html'], $html);
+        if ($html_tmp === false) {
+            // gc_expired() removes empty directories; it may have taken this one
+            // between the mkdir above and the write.
+            wp_mkdir_p($p['dir']);
+            $html_tmp = delonixpe_write_temp($p['html'], $html);
+            if ($html_tmp === false) { return false; }
+        }
+
+        $status = isset($context['status']) ? (int) $context['status'] : 200;
+        $status = in_array($status, array(200, 404), true) ? $status : 200;
+        // A 404 entry is served a handful of times at most; compressing it twice
+        // for each unique probed URL would cost more than the cache saves.
+        $compress = 404 !== $status;
+        $gz_tmp = '';
+        if ($compress && DELONIXPE_Settings::get('precompress_gzip') && function_exists('gzencode')) {
+            // Level 6 is within a percent or two of 9 on HTML at a fraction of the
+            // CPU, and this runs on the visitor's own request for every new entry.
+            $gz = gzencode($html, 6, defined('FORCE_GZIP') ? FORCE_GZIP : 31);
+            if ($gz !== false) {
+                $tmp = delonixpe_write_temp($p['gz'], $gz);
+                if ($tmp !== false) { $gz_tmp = $tmp; }
+            }
+        }
+        // Brotli only through the extension here. The CLI fallback forks a process
+        // and writes two temp files, which is not something to do on a visitor's
+        // request for every page; gzip already covers those hosts.
+        $br_tmp = '';
+        if ($compress && DELONIXPE_Settings::get('precompress_brotli') && function_exists('brotli_compress')) {
+            $br = delonixpe_brotli_compress_bytes($html);
+            if ($br !== false) {
+                $tmp = delonixpe_write_temp($p['br'], $br);
+                if ($tmp !== false) { $br_tmp = $tmp; }
+            }
+        }
+
+        return array(
+            'html' => $html_tmp,
+            'gz'   => $gz_tmp,
+            'br'   => $br_tmp,
+            'etag' => '"' . hash('sha256', $key . '|' . $html) . '"',
+        );
+    }
+
+    private function discard_prepared(&$prepared) {
+        if (!is_array($prepared)) { return; }
+        foreach (array('html', 'gz', 'br') as $slot) {
+            if (!empty($prepared[$slot])) {
+                delonixpe_fs_delete($prepared[$slot]);
+                $prepared[$slot] = '';
+            }
+        }
+    }
+
+    private function put_locked($key, $html, $ttl, $stale_ttl, $tags, $context, &$prepared) {
         $p = $this->paths($key);
         if (!$p) { return false; }
         $this->ensure_dirs();
@@ -199,7 +269,7 @@ class DELONIXPE_Cache_Store {
             'bytes' => strlen($html),
             'tags' => array_values(array_unique($tags)),
             'version' => DELONIXPE_VERSION,
-            'etag' => '"' . hash('sha256', $key . '|' . $html) . '"',
+            'etag' => $prepared['etag'],
         );
 
         // The web server stops answering this entry before any of its files
@@ -214,28 +284,20 @@ class DELONIXPE_Cache_Store {
         foreach (array('gz', 'br') as $sidecar) {
             if (is_file($p[$sidecar]) && !delonixpe_unlink($p[$sidecar])) { return false; }
         }
-        if (!delonixpe_atomic_write($p['html'], $html)) {
-            // gc_expired() removes empty directories; it may have taken this one
-            // between the mkdir above and the write.
+        if (delonixpe_rename($prepared['html'], $p['html'])) {
+            $prepared['html'] = '';
+        } else {
+            // gc_expired() or a concurrent purge may have removed the directory
+            // between prepare_files() and acquiring the lock.
             wp_mkdir_p($p['dir']);
             if (!delonixpe_atomic_write($p['html'], $html)) { return false; }
         }
 
-        // A 404 entry is served a handful of times at most; compressing it twice
-        // for each unique probed URL would cost more than the cache saves.
-        $compress = 404 !== $meta['status'];
-        if ($compress && DELONIXPE_Settings::get('precompress_gzip') && function_exists('gzencode')) {
-            // Level 6 is within a percent or two of 9 on HTML at a fraction of the
-            // CPU, and this runs on the visitor's own request for every new entry.
-            $gz = gzencode($html, 6, defined('FORCE_GZIP') ? FORCE_GZIP : 31);
-            if ($gz !== false) { delonixpe_atomic_write($p['gz'], $gz); }
+        if ($prepared['gz'] !== '' && delonixpe_rename($prepared['gz'], $p['gz'])) {
+            $prepared['gz'] = '';
         }
-        // Brotli only through the extension here. The CLI fallback forks a process
-        // and writes two temp files, which is not something to do on a visitor's
-        // request for every page; gzip already covers those hosts.
-        if ($compress && DELONIXPE_Settings::get('precompress_brotli') && function_exists('brotli_compress')) {
-            $br = delonixpe_brotli_compress_bytes($html);
-            if ($br !== false) { delonixpe_atomic_write($p['br'], $br); }
+        if ($prepared['br'] !== '' && delonixpe_rename($prepared['br'], $p['br'])) {
+            $prepared['br'] = '';
         }
 
         if (!$this->write_tag_refs($key, $meta['tags'], $meta['path'])) { return false; }
@@ -738,6 +800,13 @@ class DELONIXPE_Cache_Store {
             $this->delete($id);
             $state['removed']++;
             });
+        }
+        foreach ($names as $name) {
+            if (!preg_match('/\.tmp[a-f0-9.]+$/', $name)) { continue; }
+            $orphan = $abs . '/' . $name;
+            if (is_file($orphan) && !is_link($orphan) && (int) delonixpe_mtime($orphan) < $state['now'] - 3600) {
+                delonixpe_unlink($orphan);
+            }
         }
         // Fails harmlessly unless the directory is empty. Never the pages root.
         delonixpe_rmdir($abs);

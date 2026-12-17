@@ -147,10 +147,17 @@ class DELONIXPE_Page_Cache {
         $hit = $this->store->get($this->key, true);
         $owned = $paths && isset($GLOBALS['delonixpe_regen_handles'][$paths['lock']]);
         if ($hit && empty($hit['meta']['stale']) && !$owned) { $this->serve_file($hit); }
+        if ($hit && !empty($hit['meta']['stale']) && !$owned && delonixpe_server_text('HTTP_X_DELONIXPE_WARMUP') === '') {
+            $revalidate_url = !empty($hit['meta']['url']) ? (string) $hit['meta']['url'] : home_url(delonixpe_current_url_path());
+            $revalidate_device = !empty($hit['meta']['device']) ? (string) $hit['meta']['device'] : delonixpe_current_device_bucket();
+            delonixpe_enqueue_revalidate($this->key, $revalidate_url, $revalidate_device);
+            $this->serve_file($hit, 'STALE');
+        }
         $this->may_write = $paths && delonixpe_claim_regen_lock($paths['lock']);
         if (!$this->may_write) {
             if ($hit) { $this->serve_file($hit, 'STALE'); }
-            $deadline = microtime(true) + 1;
+            $wait = max(1, min(10, (int) apply_filters('delonixpe_regen_wait_seconds', 3)));
+            $deadline = microtime(true) + $wait;
             do {
                 usleep(50000);
                 $hit = $this->store->get($this->key, false);
@@ -319,10 +326,16 @@ class DELONIXPE_Page_Cache {
         $hit = $this->store->get($key, true);
         if (!$hit) { return; }
         if (!empty($hit['meta']['stale'])) {
-            $paths = $this->store->paths($key);
-            if ($paths && delonixpe_claim_regen_lock($paths['lock'])) {
-                define('DELONIXPE_REGEN_LOCK', $paths['lock']);
-                return; // This request rebuilds the page.
+            if (delonixpe_server_text('HTTP_X_DELONIXPE_WARMUP') !== '') {
+                $paths = $this->store->paths($key);
+                if ($paths && delonixpe_claim_regen_lock($paths['lock'])) {
+                    define('DELONIXPE_REGEN_LOCK', $paths['lock']);
+                    return; // Background warmer regenerates the stale entry.
+                }
+            } else {
+                $revalidate_url = !empty($hit['meta']['url']) ? (string) $hit['meta']['url'] : home_url(delonixpe_current_url_path());
+                $revalidate_device = !empty($hit['meta']['device']) ? (string) $hit['meta']['device'] : delonixpe_current_device_bucket();
+                delonixpe_enqueue_revalidate($key, $revalidate_url, $revalidate_device);
             }
         }
         $this->store->bump('hits');
