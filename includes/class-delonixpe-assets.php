@@ -9,6 +9,7 @@ class DELONIXPE_Assets {
 
     public function boot() {
         add_action('wp_enqueue_scripts', array($this, 'apply_script_strategies'), 999);
+        add_action('wp_print_scripts', array($this, 'apply_script_strategies'), 1);
         add_filter('script_loader_tag', array($this, 'legacy_defer_filter'), 20, 3);
         add_filter('style_loader_tag', array($this, 'font_display_hint'), 20, 4);
         // Precompression is queued on the visitor's request but runs here, off it.
@@ -73,7 +74,25 @@ class DELONIXPE_Assets {
         // contend less with the LCP image and stylesheets (WordPress 6.8+).
         $low_priority = (bool) apply_filters( 'delonixpe_deferred_scripts_low_priority', false );
         $supports_fetchpriority = version_compare( get_bloginfo( 'version' ), '6.8', '>=' );
-        foreach ((array) $wp_scripts->queue as $handle) {
+        // Walk queued scripts and their registered dependencies so late-enqueued
+        // handles (added after wp_enqueue_scripts:999) and dependencies are covered.
+        $queue = (array) $wp_scripts->queue;
+        $seen = array();
+        $stack = $queue;
+        while ($stack) {
+            $handle = array_pop($stack);
+            if (!is_string($handle) || '' === $handle || isset($seen[$handle])) { continue; }
+            $seen[$handle] = true;
+            if (isset($wp_scripts->registered[$handle]) && !empty($wp_scripts->registered[$handle]->deps)) {
+                foreach ((array) $wp_scripts->registered[$handle]->deps as $dep) {
+                    if (is_string($dep) && !isset($seen[$dep])) { $stack[] = $dep; }
+                }
+            }
+        }
+        foreach (array_keys($seen) as $handle) {
+            if (isset($wp_scripts->registered[$handle]) && !empty($wp_scripts->registered[$handle]->extra['strategy'])) {
+                continue;
+            }
             $low = strtolower($handle);
             $skip = false;
             foreach ($ex as $needle) {
@@ -248,8 +267,9 @@ class DELONIXPE_Assets {
         // The minifier revision rebuilds mirrored copies whose source did not change
         // (2: kept the descendant space before ":is()/:not()/::before";
         // 3: zero lengths keep their unit, font-display auto/block become swap;
-        // 5: ignore url( inside CSS strings, attribute selectors and comments).
-        $parts = array(defined('DELONIXPE_VERSION') ? DELONIXPE_VERSION : '', $ext, 'min5');
+        // 5: ignore url( inside CSS strings, attribute selectors and comments;
+        // 6: normalize and mirror same-origin absolute/root-relative url() assets).
+        $parts = array(defined('DELONIXPE_VERSION') ? DELONIXPE_VERSION : '', $ext, 'min6');
         if ('css' === $ext) {
             foreach (array('asset_minify_css', 'font_display_swap', 'image_delivery') as $key) {
                 $parts[] = (int) DELONIXPE_Settings::get($key);
@@ -302,19 +322,32 @@ class DELONIXPE_Assets {
      * far-future headers, and a font preload aimed at the mirrored copy went unused
      * while the browser fetched the unmirrored one -- the same bytes twice.
      */
-    private function mirror_css_asset_urls( $css ) {
+    public function mirror_css_asset_urls( $css ) {
         if ( ! DELONIXPE_Settings::get( 'asset_edge' ) ) { return $css; }
         $rewritten = preg_replace_callback( self::CSS_URL_PATTERN, function ( $m ) {
             if ( ! isset( $m[1] ) && ! isset( $m[2] ) && ! isset( $m[3] ) ) { return $m[0]; }
             $raw = isset( $m[3] ) && '' !== $m[3] ? $m[3] : ( isset( $m[2] ) && '' !== $m[2] ? $m[2] : ( isset( $m[1] ) ? $m[1] : '' ) );
             $raw = html_entity_decode( trim( $raw ), ENT_QUOTES | ENT_HTML5 );
             if ( $raw === '' || preg_match( '#^(data:|\#|var\()#i', $raw ) ) { return $m[0]; }
-            if ( ! preg_match( '/\.(woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg)(\?.*)?$/i', $raw ) ) { return $m[0]; }
-            if ( ! delonixpe_same_origin_url( $raw ) ) { return $m[0]; }
-            $mirrored = $this->mirror_url( $raw, 'asset' );
+            $resolved = $this->normalize_css_url( $raw );
+            if ( '' === $resolved || ! preg_match( '/\.(woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg)(\?.*)?$/i', $resolved ) ) { return $m[0]; }
+            if ( ! delonixpe_same_origin_url( $resolved ) ) { return $m[0]; }
+            $mirrored = $this->mirror_url( $resolved, 'asset' );
             return $mirrored === $raw ? $m[0] : 'url("' . esc_url_raw( $mirrored ) . '")';
         }, $css );
         return is_string( $rewritten ) && '' !== $rewritten ? $rewritten : $css;
+    }
+
+    /** Resolve an absolute, scheme-relative, or root-relative URL and collapse dot segments. */
+    private function normalize_css_url( $raw ) {
+        if ( 0 === strpos( $raw, '//' ) ) {
+            $raw = ( is_ssl() ? 'https:' : 'http:' ) . $raw;
+        } elseif ( 0 === strpos( $raw, '/' ) ) {
+            $raw = home_url( $raw );
+        } elseif ( ! preg_match( '#^https?://#i', $raw ) ) {
+            return '';
+        }
+        return $this->resolve_relative_url( '', $raw );
     }
 
     private function rewrite_css_urls($css, $source_url) {
@@ -333,9 +366,14 @@ class DELONIXPE_Assets {
         $urls_rebased = preg_replace_callback(self::CSS_URL_PATTERN, function($m) use ($base) {
             if (!isset($m[1]) && !isset($m[2]) && !isset($m[3])) { return $m[0]; }
             $raw = isset($m[3]) && '' !== $m[3] ? $m[3] : (isset($m[2]) && '' !== $m[2] ? $m[2] : (isset($m[1]) ? $m[1] : ''));
-            $raw = trim($raw);
-            if ($raw === '' || preg_match('#^(data:|https?:|//|/|\#|var\()#i', $raw)) { return $m[0]; }
-            $resolved = $this->resolve_relative_url($base, $raw);
+            $raw = html_entity_decode(trim($raw), ENT_QUOTES | ENT_HTML5);
+            if ($raw === '' || preg_match('#^(data:|\#|var\()#i', $raw)) { return $m[0]; }
+            if (preg_match('#^(https?:|//|/)#i', $raw)) {
+                $resolved = $this->normalize_css_url($raw);
+                if ('' === $resolved || !delonixpe_same_origin_url($resolved)) { return $m[0]; }
+            } else {
+                $resolved = $this->resolve_relative_url($base, $raw);
+            }
             if (preg_match('/\.(woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg)(\?.*)?$/i', $resolved) && delonixpe_same_origin_url($resolved)) {
                 $resolved = $this->mirror_url($resolved, 'asset');
             }

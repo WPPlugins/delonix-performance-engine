@@ -296,7 +296,11 @@ class DELONIXPE_Images {
             }
         }
         unset( self::$ledger_memo[ (string) $source ] );
+        self::$variant_path_memo = array();
     }
+
+    /** Per-request memo of existing_variant_path() to avoid repeating disk stat() calls across duplicate images. */
+    private static $variant_path_memo = array();
 
     /**
      * Variants written before they moved into the plugin cache still sit beside
@@ -306,19 +310,24 @@ class DELONIXPE_Images {
      * Writes always go to the new location; only lookups fall back.
      */
     private static function existing_variant_path( $file, $suffix ) {
+        $memo_key = (string) $file . '|' . (string) $suffix;
+        if ( isset( self::$variant_path_memo[ $memo_key ] ) ) {
+            return self::$variant_path_memo[ $memo_key ];
+        }
+        if ( count( self::$variant_path_memo ) > 4000 ) { self::$variant_path_memo = array(); }
         // A lookup must not create directories: this runs for every image candidate
         // on every render, and a miss used to leave an empty directory tree behind.
         $current = self::variant_storage_path( $file, $suffix, false );
-        if ( $current && is_file( $current ) ) { return $current; }
+        if ( $current && is_file( $current ) ) { return self::$variant_path_memo[ $memo_key ] = $current; }
 
         // Legacy files were written by an encoder that flattened transparency, and
         // nothing on disk says which of them are affected. Serving them back is only
         // safe for a source that cannot carry alpha in the first place; for anything
         // that can, report a miss so the source is served intact and a correct
         // variant is regenerated in the background.
-        if ( self::source_may_have_alpha( $file ) ) { return ''; }
+        if ( self::source_may_have_alpha( $file ) ) { return self::$variant_path_memo[ $memo_key ] = ''; }
         $legacy = (string) $file . $suffix;
-        return is_file( $legacy ) ? $legacy : '';
+        return self::$variant_path_memo[ $memo_key ] = ( is_file( $legacy ) ? $legacy : '' );
     }
 
     /**
@@ -1180,7 +1189,16 @@ class DELONIXPE_Images {
         if (!function_exists('attachment_url_to_postid') || !function_exists('wp_get_attachment_image_srcset')) {
             return array('srcset'=>'','sizes'=>'');
         }
+        static $memo = array();
         $clean = preg_replace('/[?#].*$/', '', (string) $url);
+        $known_width = max(0, (int) $known_width);
+        $memo_key = $clean . '|' . $known_width;
+        if (isset($memo[$memo_key])) { return $memo[$memo_key]; }
+        if (count($memo) > 1000) { $memo = array(); }
+        return $memo[$memo_key] = $this->responsive_attributes_uncached($clean, $known_width);
+    }
+
+    private function responsive_attributes_uncached($clean, $known_width = 0) {
         $attachment_id = $this->attachment_id_from_url($clean);
         if ($attachment_id <= 0) { return array('srcset'=>'','sizes'=>''); }
 
@@ -1232,6 +1250,17 @@ class DELONIXPE_Images {
     }
 
     public function responsive_variant_srcset($fallback_url, $format, $existing_srcset = '') {
+        if (!$this->in_runner) {
+            static $memo = array();
+            $memo_key = (string) $fallback_url . '|' . (string) $format . '|' . (string) $existing_srcset;
+            if (array_key_exists($memo_key, $memo)) { return $memo[$memo_key]; }
+            if (count($memo) > 1000) { $memo = array(); }
+            return $memo[$memo_key] = $this->responsive_variant_srcset_uncached($fallback_url, $format, $existing_srcset);
+        }
+        return $this->responsive_variant_srcset_uncached($fallback_url, $format, $existing_srcset);
+    }
+
+    private function responsive_variant_srcset_uncached($fallback_url, $format, $existing_srcset = '') {
         $fallback_url = function_exists('delonixpe_asset_origin_url') ? delonixpe_asset_origin_url($fallback_url) : $fallback_url;
         $candidates = array();
         if ($existing_srcset) {
@@ -1305,11 +1334,15 @@ class DELONIXPE_Images {
     }
 
     private function pixel_width($url) {
-        $url = function_exists('delonixpe_asset_origin_url') ? delonixpe_asset_origin_url($url) : $url;
-        $file = delonixpe_url_to_local_path($url);
-        if (!$file) { return 0; }
+        static $memo = array();
+        $url = (string) $url;
+        if (isset($memo[$url])) { return $memo[$url]; }
+        if (count($memo) > 2000) { $memo = array(); }
+        $origin = function_exists('delonixpe_asset_origin_url') ? delonixpe_asset_origin_url($url) : $url;
+        $file = delonixpe_url_to_local_path($origin);
+        if (!$file) { return $memo[$url] = 0; }
         $size = delonixpe_image_size($file);
-        return $size ? (int) $size[0] : 0;
+        return $memo[$url] = ($size ? (int) $size[0] : 0);
     }
 
     private function source_format($url) {

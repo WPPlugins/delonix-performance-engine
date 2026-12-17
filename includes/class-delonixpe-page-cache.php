@@ -203,6 +203,7 @@ class DELONIXPE_Page_Cache {
             'ttl_class' => $decision['class'],
             'ttl_reason' => $decision['reason'],
             'status' => $not_found ? 404 : 200,
+            'readiness' => method_exists($this->optimizer, 'last_readiness') ? $this->optimizer->last_readiness() : null,
         ));
         if ($ok) {
             $this->store->bump('writes');

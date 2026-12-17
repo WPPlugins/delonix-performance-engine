@@ -4,7 +4,7 @@ Tags: cache, performance, core web vitals, webp, page cache
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.8
+Stable tag: 1.0.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -58,7 +58,7 @@ A small script records LCP, CLS, INP and TTFB from a sample of your visitors and
 
 * Import your WP Rocket settings and review each one before saving.
 * WP-CLI: `wp delonix-performance` has status, purge, warm, image optimization and drop-in commands.
-* A purge menu in the admin bar.
+* A purge menu in the admin bar with a live per-page cache completion percentage (`0%` to `Full 100%`) read straight from the page's cache metadata.
 
 = Safe and Balanced profiles =
 
@@ -148,6 +148,13 @@ Real-user measurements stay in the site's database. Public RUM submissions use a
 Local RUM is enabled by default and stores sampled Core Web Vitals, the page path, the device class and the cache state in the site database. It can be turned off with the *Real-user monitoring* setting. Suggested privacy policy text is added to **Settings > Privacy**.
 
 == Changelog ==
+
+= 1.0.9 =
+* Progressive non-blocking image rendering: each page render now stays inside a 350ms image budget and a 30-item queue cap. Images without WebP copies yet serve their original file right away and queue cleanly for background conversion instead of stalling the visitor.
+* Gentler background queues: the image queue now processes at most 4 jobs per tick with a 10-second budget, a CPU load guard, a 150ms pause between jobs, and a single batched stale-mark at the end of each tick. Cache warmup now runs 3 URLs per tick with an 800ms pause.
+* Per-page cache readiness in the admin bar: shows `0%`, partial `%`, or `Full 100%` (with image and asset counts) by reading only the page's small JSON cache metadata, adding zero extra disk scans or database queries.
+* Local Edge CSS mirroring now collapses `/../` segments and mirrors same-origin absolute and root-relative font and image URLs inside stylesheets, fixing font preload URL mismatches and duplicate font downloads.
+* Processed `<picture>` and standalone `<img>` tags in true DOM order, rewrote same-origin JPEG/PNG `<video poster>` attributes to WebP when available, added per-request memoization for image lookups, skipped multi-rung `srcset` expansion on tiny 64px icons, and extended `defer` script coverage to late-enqueued handles and registered dependencies.
 
 = 1.0.8 =
 * Fixed site-wide slowdowns during page cache generation: gzip/Brotli compression, ETag hashing, and temp file writes now run outside the global publication lock, snapshot reads retry briefly instead of turning concurrent hits into false misses, and regeneration lock claims no longer block on the publication lock.

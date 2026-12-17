@@ -245,6 +245,26 @@ class DELONIXPE_Cache_Store {
         }
     }
 
+    /**
+     * Lightweight O(1) metadata read for a cached key (reads only the small
+     * .json sidecar, never the HTML body and never takes a lock).
+     *
+     * @return array|null
+     */
+    public function read_meta($key) {
+        $p = $this->paths($key);
+        if (!$p || !is_file($p['meta'])) { return null; }
+        $raw = delonixpe_read($p['meta'], 16384);
+        if (!is_string($raw) || '' === $raw) { return null; }
+        $meta = json_decode($raw, true);
+        if (!is_array($meta) || (int) delonixpe_array_get($meta, 'format', 0) !== 2) { return null; }
+        $stale_before = function_exists('get_option') ? (int) get_option('delonixpe_cache_stale_before', 0) : 0;
+        $state = delonixpe_cache_entry_state($meta, $stale_before, time());
+        if ('expired' === $state) { return null; }
+        $meta['state'] = $state;
+        return $meta;
+    }
+
     private function put_locked($key, $html, $ttl, $stale_ttl, $tags, $context, &$prepared) {
         $p = $this->paths($key);
         if (!$p) { return false; }
@@ -271,6 +291,17 @@ class DELONIXPE_Cache_Store {
             'version' => DELONIXPE_VERSION,
             'etag' => $prepared['etag'],
         );
+        if (isset($context['readiness']) && is_array($context['readiness'])) {
+            $meta['readiness'] = array(
+                'percent'      => max(0, min(100, (int) delonixpe_array_get($context['readiness'], 'percent', 0))),
+                'complete'     => !empty($context['readiness']['complete']),
+                'images_ready' => max(0, (int) delonixpe_array_get($context['readiness'], 'images_ready', 0)),
+                'images_total' => max(0, (int) delonixpe_array_get($context['readiness'], 'images_total', 0)),
+                'assets_ready' => max(0, (int) delonixpe_array_get($context['readiness'], 'assets_ready', 0)),
+                'assets_total' => max(0, (int) delonixpe_array_get($context['readiness'], 'assets_total', 0)),
+                'budget_hit'   => !empty($context['readiness']['budget_hit']),
+            );
+        }
 
         // The web server stops answering this entry before any of its files
         // change, so it never pairs a new body with old sidecars or serves a 404

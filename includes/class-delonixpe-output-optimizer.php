@@ -6,9 +6,84 @@ class DELONIXPE_Output_Optimizer {
     protected $assets;
     protected $images;
 
+    /** Wall-clock deadline (microtime) for disk/DB image work on this render, or 0 for unlimited. */
+    protected $image_budget_deadline = 0.0;
+    /** True when the image time budget stopped further disk/DB lookups on this render. */
+    protected $image_budget_hit = false;
+    /** Number of background image jobs queued during this render, and per-render cap. */
+    protected $image_enqueues = 0;
+    protected $image_enqueue_cap = 30;
+    /** Lightweight counters collected during optimize() for per-page cache readiness. */
+    protected $readiness = array(
+        'images_total' => 0,
+        'images_ready' => 0,
+        'assets_total' => 0,
+        'assets_ready' => 0,
+    );
+
     public function __construct(DELONIXPE_Assets $assets, DELONIXPE_Images $images) {
         $this->assets = $assets;
         $this->images = $images;
+    }
+
+    protected function reset_readiness() {
+        $this->image_budget_deadline = 0.0;
+        $this->image_budget_hit = false;
+        $this->image_enqueues = 0;
+        $this->image_enqueue_cap = 30;
+        $this->readiness = array(
+            'images_total' => 0,
+            'images_ready' => 0,
+            'assets_total' => 0,
+            'assets_ready' => 0,
+        );
+    }
+
+    protected function image_budget_exceeded() {
+        if ($this->image_budget_hit) { return true; }
+        if ($this->image_budget_deadline > 0.0 && microtime(true) >= $this->image_budget_deadline) {
+            $this->image_budget_hit = true;
+            return true;
+        }
+        return false;
+    }
+
+    protected function can_enqueue_image() {
+        if ($this->image_enqueue_cap <= 0 || $this->image_enqueues >= $this->image_enqueue_cap) {
+            return false;
+        }
+        $this->image_enqueues++;
+        return true;
+    }
+
+    /**
+     * Summary of how much of the just-optimized page is cached/ready (0..100).
+     * Stored alongside the page cache metadata so the Admin Bar reads it in O(1).
+     *
+     * @return array{percent:int,complete:bool,images_ready:int,images_total:int,assets_ready:int,assets_total:int,budget_hit:bool}
+     */
+    public function last_readiness() {
+        $it = max(0, (int) $this->readiness['images_total']);
+        $ir = min($it, max(0, (int) $this->readiness['images_ready']));
+        $at = max(0, (int) $this->readiness['assets_total']);
+        $ar = min($at, max(0, (int) $this->readiness['assets_ready']));
+        $assets_score = $at > 0 ? (int) round(20 * ($ar / $at)) : 20;
+        $images_score = $it > 0 ? (int) round(40 * ($ir / $it)) : 40;
+        $percent = min(100, 40 + $assets_score + $images_score);
+        if ($this->image_budget_hit) {
+            $percent = min(95, $percent);
+        } elseif (($it > 0 && $ir < $it) || ($at > 0 && $ar < $at)) {
+            $percent = min(99, $percent);
+        }
+        return array(
+            'percent'      => $percent,
+            'complete'     => 100 === $percent,
+            'images_ready' => $ir,
+            'images_total' => $it,
+            'assets_ready' => $ar,
+            'assets_total' => $at,
+            'budget_hit'   => (bool) $this->image_budget_hit,
+        );
     }
 
     public function optimize($html) {
@@ -17,6 +92,7 @@ class DELONIXPE_Output_Optimizer {
         // still honored so themes that already carry it keep working.
         if (stripos($html, '<!-- delonixpe:no-optimize -->') !== false || stripos($html, '<!-- ipe:no-optimize -->') !== false) { return $html; }
         $original_html = $html;
+        $this->reset_readiness();
 
         $path = delonixpe_current_url_path();
         $plain = delonixpe_is_plain_render();
@@ -39,6 +115,10 @@ class DELONIXPE_Output_Optimizer {
         if ( ! is_string( $html ) || '' === $html || stripos( $html, '</html>' ) === false ) {
             return $original_html;
         }
+        $signature = '<!-- Optimized by Delonix Performance Engine -->';
+        if ( false === strpos( $html, $signature ) ) {
+            $html .= "\n" . $signature;
+        }
         return $html;
     }
 
@@ -56,26 +136,27 @@ class DELONIXPE_Output_Optimizer {
 
     protected function optimize_images_and_iframes($html, $path) {
         $device = delonixpe_current_device_bucket();
+        // Bound per-render disk/DB image work so huge pages never stall first load;
+        // remaining images serve their original URL and are queued for background cron.
+        $budget_ms = (int) apply_filters('delonixpe_image_optimize_budget_ms', 350);
+        $this->image_budget_deadline = $budget_ms > 0 ? (microtime(true) + ($budget_ms / 1000.0)) : 0.0;
+        $this->image_budget_hit = false;
+        $this->image_enqueues = 0;
+        $this->image_enqueue_cap = max(0, (int) apply_filters('delonixpe_image_enqueue_cap', 30));
         // The page's LCP image when an add-on knows it; none by default.
         $state = $this->image_state($html, $path, $device);
         $count = 0;
         $eager_count = (int) DELONIXPE_Settings::get('eager_image_count', 1);
 
-        $pictures = array();
-        $html = $this->preg_cb('#<picture\b[^>]*>.*?</picture>#is', function($m) use (&$pictures, &$count, $eager_count, &$state, $path, $device) {
-            $block = $this->preg_cb('/<img\b[^>]*>/i', function($im) use (&$count, $eager_count, &$state, $path, $device) {
-                return $this->optimize_img_tag($im[0], $count, $eager_count, $state, false, $path, $device);
-            }, $m[0]);
-            $block = $this->finish_picture($block);
-            $key = '%%DPEPICTURE' . count($pictures) . '%%';
-            $pictures[$key] = $block;
-            return $key;
-        }, $html);
-
-        $html = $this->preg_cb('/<img\b[^>]*>/i', function($m) use (&$count, $eager_count, &$state, $path, $device) {
+        $html = $this->preg_cb('#<picture\b[^>]*>.*?</picture>|<img\b[^>]*>#is', function($m) use (&$count, $eager_count, &$state, $path, $device) {
+            if (0 === stripos($m[0], '<picture')) {
+                $block = $this->preg_cb('/<img\b[^>]*>/i', function($im) use (&$count, $eager_count, &$state, $path, $device) {
+                    return $this->optimize_img_tag($im[0], $count, $eager_count, $state, false, $path, $device);
+                }, $m[0]);
+                return $this->finish_picture($block);
+            }
             return $this->optimize_img_tag($m[0], $count, $eager_count, $state, true, $path, $device);
         }, $html);
-        if ($pictures) { $html = strtr($html, $pictures); }
 
         $html = $this->after_image_tags($html, $state);
 
@@ -95,6 +176,23 @@ class DELONIXPE_Output_Optimizer {
                 if (DELONIXPE_Assets::matches_exclusion($tag, $lazy_exclusions)) { return $tag; }
                 if ('none' === strtolower($this->attr($tag, 'preload'))) { return $tag; }
                 return $this->set_attr($tag, 'preload', 'none');
+            }, $html);
+        }
+        if (DELONIXPE_Settings::get('image_delivery', 1) && DELONIXPE_Settings::get('nextgen_markup') && method_exists($this->images, 'variant_url')) {
+            $html = $this->preg_cb('/<video\b[^>]*\bposter=(["\'])(.*?)\1[^>]*>/i', function($m) {
+                $tag = $m[0];
+                $poster = html_entity_decode(trim($m[2]), ENT_QUOTES | ENT_HTML5);
+                if ('' === $poster || !preg_match('/\.(jpe?g|png)(\?.*)?$/i', $poster) || !delonixpe_same_origin_url($poster)) {
+                    return $tag;
+                }
+                $webp = $this->images->variant_url($poster, 'webp');
+                if ($webp) {
+                    return $this->set_attr($tag, 'poster', $webp);
+                }
+                if (method_exists($this->images, 'queue_missing_conversion') && $this->can_enqueue_image()) {
+                    $this->images->queue_missing_conversion($poster);
+                }
+                return $tag;
             }, $html);
         }
         return $html;
@@ -134,8 +232,13 @@ class DELONIXPE_Output_Optimizer {
         $src = $this->attr($tag, 'src');
         if (!$src || strpos($src, 'data:') === 0) { return $tag; }
         $count++;
-        $identity_src = function_exists('delonixpe_asset_origin_url') ? delonixpe_asset_origin_url($src) : $src;
-        $tag = $this->img_sources($tag, $src, $identity_src, $path, $device);
+        $over_budget = $this->image_budget_exceeded();
+        $identity_src = (!$over_budget && function_exists('delonixpe_asset_origin_url')) ? delonixpe_asset_origin_url($src) : $src;
+        $track_image = delonixpe_same_origin_url($identity_src) && !preg_match('/\.(?:svg|gif)(\?.*)?$/i', $identity_src);
+        if ($track_image) { $this->readiness['images_total']++; }
+        if (!$over_budget) {
+            $tag = $this->img_sources($tag, $src, $identity_src, $path, $device);
+        }
 
         $is_motion = $this->is_motion_element($tag);
         // A header logo or icon is almost always the first <img> on the page. It
@@ -170,6 +273,10 @@ class DELONIXPE_Output_Optimizer {
             }
         }
 
+        if ($over_budget) {
+            return $tag;
+        }
+
         if (DELONIXPE_Settings::get('image_dimensions') && (!$this->attr($tag, 'width') || !$this->attr($tag, 'height'))) {
             $local = delonixpe_url_to_local_path($identity_src);
             if ($local) {
@@ -193,7 +300,8 @@ class DELONIXPE_Output_Optimizer {
             }
         }
 
-        if ($allow_picture && !$is_motion && !$this->attr($tag, 'data-delonixpe-precision') && DELONIXPE_Settings::get('image_delivery', 1) && DELONIXPE_Settings::get('nextgen_markup') && ($has_legacy_src || $legacy_srcset_urls)) {
+        $needs_nextgen = $has_legacy_src || !empty($legacy_srcset_urls);
+        if ($allow_picture && !$is_motion && !$this->attr($tag, 'data-delonixpe-precision') && DELONIXPE_Settings::get('image_delivery', 1) && DELONIXPE_Settings::get('nextgen_markup') && $needs_nextgen) {
             $probe_src = $has_legacy_src ? $src : $legacy_srcset_urls[0];
             $formats = method_exists( $this->images, 'preferred_format_order' ) ? $this->images->preferred_format_order( $probe_src ) : DELONIXPE_Images::enabled_formats();
             if ( ! $formats ) { $formats = DELONIXPE_Images::enabled_formats(); }
@@ -215,22 +323,42 @@ class DELONIXPE_Output_Optimizer {
                     foreach ( DELONIXPE_Images::enabled_formats() as $format ) {
                         if ( $this->images->variant_url( $legacy_url, $format ) ) { $has_variant = true; break; }
                     }
-                    if ( ! $has_variant ) { $this->images->queue_missing_conversion( $legacy_url ); }
+                    if ( ! $has_variant && $this->can_enqueue_image() ) { $this->images->queue_missing_conversion( $legacy_url ); }
                 }
             }
             if ( $sources ) {
+                if ($track_image) { $this->readiness['images_ready']++; }
                 $this->picture_built($tag, $src, $first, $sizes, $state);
                 if (delonixpe_same_origin_url($identity_src)) { $tag = $this->set_attr($tag, 'data-delonixpe-origin-src', $identity_src); }
                 return '<picture class="delonixpe-picture">' . $sources . $tag . '</picture>';
             }
             // No next-gen copy yet: queue one. Covers files the media-library batch
             // never sees, such as Elementor's uploads/elementor/thumbs crops.
+            $pending_conversion = false;
+            $can_check_settled = method_exists( 'DELONIXPE_Images', 'conversion_settled' );
             if ( method_exists( $this->images, 'queue_missing_conversion' ) ) {
-                if ( $has_legacy_src ) { $this->images->queue_missing_conversion( $identity_src ); }
+                if ( $has_legacy_src ) {
+                    $local_src = $can_check_settled ? delonixpe_url_to_local_path( $identity_src ) : '';
+                    $settled = $can_check_settled && ( ! $local_src || ! is_file( $local_src ) || DELONIXPE_Images::conversion_settled( $local_src ) );
+                    if ( ! $settled ) {
+                        $pending_conversion = true;
+                        if ( $this->can_enqueue_image() ) { $this->images->queue_missing_conversion( $identity_src ); }
+                    }
+                }
                 foreach ( $legacy_srcset_urls as $legacy_url ) {
-                    $this->images->queue_missing_conversion( $legacy_url );
+                    $local_cand = $can_check_settled ? delonixpe_url_to_local_path( $legacy_url ) : '';
+                    $settled = $can_check_settled && ( ! $local_cand || ! is_file( $local_cand ) || DELONIXPE_Images::conversion_settled( $local_cand ) );
+                    if ( ! $settled ) {
+                        $pending_conversion = true;
+                        if ( $this->can_enqueue_image() ) { $this->images->queue_missing_conversion( $legacy_url ); }
+                    }
                 }
             }
+            if ( $track_image && ! $pending_conversion ) {
+                $this->readiness['images_ready']++;
+            }
+        } elseif ($track_image && (!$needs_nextgen || !$allow_picture || $is_motion || $this->attr($tag, 'data-delonixpe-precision') || !DELONIXPE_Settings::get('image_delivery', 1) || !DELONIXPE_Settings::get('nextgen_markup'))) {
+            $this->readiness['images_ready']++;
         }
         return $tag;
     }
@@ -241,11 +369,15 @@ class DELONIXPE_Output_Optimizer {
      */
     protected function img_sources($tag, $src, $identity_src, $path, $device) {
         if (!DELONIXPE_Settings::get('responsive_images', 1) || !method_exists($this->images, 'responsive_attributes')) { return $tag; }
+        $known_width = (int) $this->attr($tag, 'width');
+        // Tiny fixed-size thumbnails (e.g. 48x48 mega-menu icons) never need a
+        // multi-rung responsive srcset; generating one bloats HTML and burns I/O.
+        if ($known_width > 0 && $known_width <= 64) { return $tag; }
         $existing_srcset = $this->attr($tag, 'srcset');
         $existing_sizes = $this->attr($tag, 'sizes');
         $responsive = array();
         if (!$existing_srcset || !$existing_sizes) {
-            $responsive = $this->images->responsive_attributes($src, (int) $this->attr($tag, 'width'));
+            $responsive = $this->images->responsive_attributes($src, $known_width);
         }
         if (!$existing_srcset && !empty($responsive['srcset'])) {
             $tag = $this->set_attr($tag, 'srcset', $responsive['srcset']);
@@ -373,8 +505,11 @@ class DELONIXPE_Output_Optimizer {
             }
             $ext = strtolower((string) pathinfo((string) wp_parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION));
             if (!in_array($ext, $extensions, true)) { return $tag; }
+            $track_asset = in_array($ext, array('css', 'js'), true);
+            if ($track_asset) { $this->readiness['assets_total']++; }
             $mirrored = $this->assets->mirror_url($url);
             if ($mirrored === $url) { return $tag; }
+            if ($track_asset) { $this->readiness['assets_ready']++; }
             $name = preg_quote($m[2], '/');
             return $this->preg_cb('/(\s)' . $name . '\s*=\s*(["\'])' . preg_quote($url, '/') . '\2/i', static function( $mm ) use ( $m, $mirrored ) { return $mm[1] . $m[2] . '="' . esc_url($mirrored) . '"'; }, $tag, 1);
         }, $html);
@@ -490,14 +625,26 @@ class DELONIXPE_Output_Optimizer {
         $preserve = array();
         $html = $this->preserve_nested_svg($html, $preserve);
         $html = $this->preg_cb('#<(pre|textarea|script|style|canvas)\b[^>]*>.*?</\1>#is', function($m) use (&$preserve) {
-            $m[0] = $this->minify_inline_block($m[1], $m[0]);
-            $key = '%%DPEPRESERVE' . count($preserve) . '%%'; $preserve[$key] = $m[0]; return $key;
+            $tag = strtolower($m[1]);
+            $m[0] = $this->minify_inline_block($tag, $m[0]);
+            $prefix = ('script' === $tag || 'style' === $tag) ? '%%DPENONINLINE' : '%%DPEPRESERVE';
+            $key = $prefix . count($preserve) . '%%';
+            $preserve[$key] = $m[0];
+            return $key;
         }, $html);
         $html = $this->preg('/<!--(?!\[if|\s*wp:|\s*\/wp:).*?-->/s', '', $html);
-        // Keep a single space between tags. Collapsing ALL inter-tag whitespace
-        // glued inline text such as `<span>سلام</span> <span>دنیا</span>`.
-        $html = $this->preg('/>\s{2,}</', '> <', $html);
-        $html = $this->preg('/[ \t]{2,}/', ' ', $html);
+        // Collapse all ASCII whitespace runs (including newlines and tabs) outside
+        // preserved blocks into a single space so inline text such as
+        // `<span>سلام</span> <span>دنیا</span>` is never glued together.
+        $html = $this->preg('/\s+/', ' ', $html);
+        // Strip the remaining single space between tags when at least one side is
+        // a structural/block tag or a preserved <script>/<style> placeholder.
+        $block = 'html|head|body|title|base|meta|link|noscript|template|header|footer|nav|main|section|article|aside|div|p|h[1-6]|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|td|th|colgroup|col|caption|form|fieldset|legend|hr|br|figure|figcaption|blockquote|address|details|summary|dialog';
+        $html = $this->preg('/> (?=<\/?(?:' . $block . ')\b)/i', '>', $html);
+        $html = $this->preg('/(<\/?(?:' . $block . ')\b[^>]*>) (?=<)/i', '$1', $html);
+        $html = $this->preg('/(<!DOCTYPE\b[^>]*>) (?=<)/i', '$1', $html);
+        $html = $this->preg('/> (?=%%DPENONINLINE\d+%%)/', '>', $html);
+        $html = $this->preg('/(%%DPENONINLINE\d+%%) (?=<|%%DPENONINLINE\d+%%)/', '$1', $html);
         return strtr(trim($html), $preserve);
     }
 
@@ -555,12 +702,17 @@ class DELONIXPE_Output_Optimizer {
             if (preg_match('/<script\b[^>]*\ssrc\s*=/i', $block)) { return $block; }
             $type = '';
             if (preg_match('/<script\b[^>]*\btype\s*=\s*(["\'])(.*?)\1/i', $block, $tm)) { $type = strtolower(trim($tm[2])); }
+            if (in_array($type, array('application/json', 'application/ld+json', 'speculationrules'), true)) {
+                return $this->preg_cb('#(<script\b[^>]*>)(.*?)(</script>)#is', function($m) {
+                    return $m[1] . trim($m[2]) . $m[3];
+                }, $block);
+            }
             // Only minify plain JS. type="module", type="application/json", inline
             // template dialects (text/x-template, etc.) are not JavaScript and a
             // JS tokenizer running over them could corrupt the markup.
             if ('' !== $type && !in_array($type, array('text/javascript', 'application/javascript'), true)) { return $block; }
             return $this->preg_cb('#(<script\b[^>]*>)(.*?)(</script>)#is', function($m) {
-                return $m[1] . delonixpe_minify_js($m[2]) . $m[3];
+                return $m[1] . rtrim(delonixpe_minify_js($m[2]), "\r\n") . $m[3];
             }, $block);
         }
         return $block;

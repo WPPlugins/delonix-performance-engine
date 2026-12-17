@@ -44,9 +44,9 @@ class DELONIXPE_Warmer {
     const SCHEDULE = 'delonixpe_minute';
 
     /** Wall-clock budget for one preload run. */
-    const PRELOAD_TIME_BUDGET = 50;
+    const PRELOAD_TIME_BUDGET = 15;
 
-    const BATCH = 10;
+    const BATCH = 3;
 
     /** Paths purged during this request, queued once at shutdown. */
     private static $purged_paths = array();
@@ -160,18 +160,24 @@ class DELONIXPE_Warmer {
      * but each request is a full render on this server, and firing dozens at once
      * occupied every PHP worker and stalled real visitors.
      */
-    public static function warm_url_device($url, $device, $timeout = 10) {
+    public static function warm_url_device($url, $device, $timeout = 10, $extra_headers = array()) {
         $device     = in_array($device, array('desktop', 'tablet', 'mobile'), true) ? $device : 'desktop';
         $user_agent = self::user_agent_for_device($device);
+        $headers    = array(
+            'X-DelonixPE-Warmup' => '1',
+            'X-DelonixPE-Device' => $device,
+            'Sec-CH-UA-Mobile'   => ( 'mobile' === $device ) ? '?1' : '?0',
+            'User-Agent'         => $user_agent,
+        );
+        if (is_array($extra_headers)) {
+            foreach ($extra_headers as $k => $v) {
+                if (is_string($k) && '' !== $k) { $headers[$k] = (string) $v; }
+            }
+        }
         return wp_remote_get($url, array(
             'timeout'     => max(1, (int) $timeout),
             'redirection' => 0,
-            'headers'     => array(
-                'X-DelonixPE-Warmup' => '1',
-                'X-DelonixPE-Device' => $device,
-                'Sec-CH-UA-Mobile'   => ( 'mobile' === $device ) ? '?1' : '?0',
-                'User-Agent'         => $user_agent,
-            ),
+            'headers'     => $headers,
             'user-agent'  => $user_agent,
             'sslverify'   => apply_filters('https_local_ssl_verify', false), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core/WPML filter, not ours.
         ));
@@ -429,7 +435,7 @@ class DELONIXPE_Warmer {
             $limit  = (int) ini_get('max_execution_time');
             if ($limit > 0) { $budget = max(1, min($budget, $limit - 5)); }
             $deadline = microtime(true) + $budget;
-            $delay_ms = max(0, (int) apply_filters('delonixpe_preload_delay_ms', 500));
+            $delay_ms = max(0, (int) apply_filters('delonixpe_preload_delay_ms', 800));
             $store    = class_exists('DELONIXPE_Cache_Store') ? new DELONIXPE_Cache_Store() : null;
             $devices  = self::devices();
             $exclusions = (array) DELONIXPE_Settings::get('warmup_exclusions', array());
@@ -511,7 +517,7 @@ class DELONIXPE_Warmer {
             $limit  = (int) ini_get('max_execution_time');
             if ($limit > 0) { $budget = max(1, min($budget, $limit - 5)); }
             $deadline   = microtime(true) + $budget;
-            $delay_ms   = max(0, (int) apply_filters('delonixpe_preload_delay_ms', 500));
+            $delay_ms   = max(0, (int) apply_filters('delonixpe_preload_delay_ms', 800));
             $store      = class_exists('DELONIXPE_Cache_Store') ? new DELONIXPE_Cache_Store() : null;
             $exclusions = (array) DELONIXPE_Settings::get('warmup_exclusions', array());
 

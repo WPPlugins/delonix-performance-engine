@@ -42,15 +42,17 @@ class DELONIXPE_Admin_Bar {
             return;
         }
 
-        $early   = $this->early_cache_active();
-        $purged  = ! empty( $_GET[ self::NOTICE_ARG ] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display only.
-        $result  = isset( $_GET[ self::RESULT_ARG ] ) ? sanitize_key( wp_unslash( $_GET[ self::RESULT_ARG ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display only.
-        $state   = $early ? __( 'Early cache active', 'delonix-performance-engine' ) : __( 'Fallback cache active', 'delonix-performance-engine' );
+        $early     = $this->early_cache_active();
+        $purged    = ! empty( $_GET[ self::NOTICE_ARG ] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display only.
+        $result    = isset( $_GET[ self::RESULT_ARG ] ) ? sanitize_key( wp_unslash( $_GET[ self::RESULT_ARG ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display only.
+        $state     = $early ? __( 'Early cache active', 'delonix-performance-engine' ) : __( 'Fallback cache active', 'delonix-performance-engine' );
+        $readiness = ( ! is_admin() ) ? $this->current_page_readiness() : null;
         $wp_admin_bar->add_node( array(
             'id'    => 'delonixpe',
             'title' => '<span class="ab-icon delonixpe-ab-icon" aria-hidden="true"><svg viewBox="' . DELONIXPE_Admin::MARK_VIEWBOX . '" width="18" height="18" focusable="false">' . DELONIXPE_Admin::mark_group() . '</svg></span>'
                 . '<span class="ab-label">' . esc_html__( 'Delonix Cache', 'delonix-performance-engine' ) . '</span>'
                 . '<span class="delonixpe-ab-dot ' . ( $early ? 'is-on' : 'is-off' ) . '" title="' . esc_attr( $state ) . '"></span>'
+                . ( $readiness ? $this->readiness_badge( $readiness ) : '' )
                 . $this->result_badge( $purged, $result ),
             'href'  => admin_url( 'admin.php?page=delonix-performance-cache' ),
             'meta'  => array( 'title' => $state ),
@@ -58,6 +60,15 @@ class DELONIXPE_Admin_Bar {
 
         // Purge group.
         $wp_admin_bar->add_group( array( 'id' => 'delonixpe-purge', 'parent' => 'delonixpe' ) );
+
+        if ( $readiness ) {
+            $wp_admin_bar->add_node( array(
+                'id'     => 'delonixpe-page-readiness',
+                'parent' => 'delonixpe-purge',
+                'title'  => $this->readiness_summary_html( $readiness ),
+                'meta'   => array( 'class' => 'delonixpe-ab-readiness-item' ),
+            ) );
+        }
 
         if ( ! is_admin() && ( is_singular() || is_archive() || is_home() || is_front_page() ) ) {
             $wp_admin_bar->add_node( array(
@@ -123,6 +134,120 @@ class DELONIXPE_Admin_Bar {
         }
     }
 
+    /**
+     * Read this page's cache readiness in O(1) from its single .json metadata file.
+     *
+     * @return array{cached:bool,state:string,percent:int,complete:bool,images_ready:int,images_total:int,assets_ready:int,assets_total:int,has_detail:bool}
+     */
+    public function current_page_readiness( $url = null, $device = null ) {
+        $empty = array(
+            'cached'       => false,
+            'state'        => 'miss',
+            'percent'      => 0,
+            'complete'     => false,
+            'images_ready' => 0,
+            'images_total' => 0,
+            'assets_ready' => 0,
+            'assets_total' => 0,
+            'budget_hit'   => false,
+            'has_detail'   => false,
+        );
+        if ( ! method_exists( $this->store, 'read_meta' ) || ! class_exists( 'DELONIXPE_Cache_Key' ) ) {
+            return $empty;
+        }
+        $target_url = is_string( $url ) && '' !== $url ? $url : $this->current_url();
+        $bucket     = is_string( $device ) && '' !== $device ? $device : delonixpe_current_device_bucket();
+        $key        = DELONIXPE_Cache_Key::build_for( $target_url, $bucket );
+        if ( ! $key ) { return $empty; }
+        $meta = $this->store->read_meta( $key );
+        if ( ! is_array( $meta ) ) { return $empty; }
+        $r = isset( $meta['readiness'] ) && is_array( $meta['readiness'] ) ? $meta['readiness'] : null;
+        if ( ! $r ) {
+            return array(
+                'cached'       => true,
+                'state'        => (string) delonixpe_array_get( $meta, 'state', 'fresh' ),
+                'percent'      => 100,
+                'complete'     => true,
+                'images_ready' => 0,
+                'images_total' => 0,
+                'assets_ready' => 0,
+                'assets_total' => 0,
+                'budget_hit'   => false,
+                'has_detail'   => false,
+            );
+        }
+        $pct = max( 0, min( 100, (int) delonixpe_array_get( $r, 'percent', 0 ) ) );
+        return array(
+            'cached'       => true,
+            'state'        => (string) delonixpe_array_get( $meta, 'state', 'fresh' ),
+            'percent'      => $pct,
+            'complete'     => ! empty( $r['complete'] ) && 100 === $pct,
+            'images_ready' => max( 0, (int) delonixpe_array_get( $r, 'images_ready', 0 ) ),
+            'images_total' => max( 0, (int) delonixpe_array_get( $r, 'images_total', 0 ) ),
+            'assets_ready' => max( 0, (int) delonixpe_array_get( $r, 'assets_ready', 0 ) ),
+            'assets_total' => max( 0, (int) delonixpe_array_get( $r, 'assets_total', 0 ) ),
+            'budget_hit'   => ! empty( $r['budget_hit'] ),
+            'has_detail'   => true,
+        );
+    }
+
+    protected function readiness_badge( $r ) {
+        $pct = (int) $r['percent'];
+        if ( $r['complete'] ) {
+            $label = $r['has_detail']
+                ? __( 'Full 100%', 'delonix-performance-engine' )
+                : __( 'Cached', 'delonix-performance-engine' );
+            $tip   = __( 'This page and all its images are cached.', 'delonix-performance-engine' );
+            return '<span class="delonixpe-ab-pct is-full" title="' . esc_attr( $tip ) . '">' . esc_html( $label ) . '</span>';
+        }
+        if ( $r['cached'] && $pct > 0 ) {
+            /* translators: %d: percentage of the current page cached (1-99). */
+            $tip = sprintf( __( 'Page is cached (%d%%). Remaining images are finishing in the background.', 'delonix-performance-engine' ), $pct );
+            return '<span class="delonixpe-ab-pct is-partial" title="' . esc_attr( $tip ) . '">' . esc_html( $pct . '%' ) . '</span>';
+        }
+        $tip = __( 'Not cached yet.', 'delonix-performance-engine' );
+        return '<span class="delonixpe-ab-pct is-miss" title="' . esc_attr( $tip ) . '">0%</span>';
+    }
+
+    protected function readiness_summary_html( $r ) {
+        $pct = (int) $r['percent'];
+        if ( $r['complete'] ) {
+            $headline = $r['has_detail']
+                ? __( 'Fully cached (100%)', 'delonix-performance-engine' )
+                : __( 'Page cached', 'delonix-performance-engine' );
+            $cls = 'is-full';
+        } elseif ( $r['cached'] ) {
+            /* translators: %d: cache readiness percentage. */
+            $headline = sprintf( __( '%d%% cached. Finishing in background.', 'delonix-performance-engine' ), $pct );
+            $cls = 'is-partial';
+        } else {
+            $headline = __( 'Not cached yet', 'delonix-performance-engine' );
+            $cls = 'is-miss';
+        }
+        $meta_lines = '';
+        if ( $r['has_detail'] ) {
+            $parts = array();
+            if ( $r['images_total'] > 0 ) {
+                /* translators: 1: optimized images count, 2: total images count. */
+                $parts[] = sprintf( __( 'Images: %1$d / %2$d', 'delonix-performance-engine' ), $r['images_ready'], $r['images_total'] );
+            }
+            if ( $r['assets_total'] > 0 ) {
+                /* translators: 1: cached assets count, 2: total assets count. */
+                $parts[] = sprintf( __( 'Assets: %1$d / %2$d', 'delonix-performance-engine' ), $r['assets_ready'], $r['assets_total'] );
+            }
+            if ( $parts ) {
+                $meta_lines = '<span class="delonixpe-ab-readiness-meta">' . esc_html( implode( ' · ', $parts ) ) . '</span>';
+            }
+        }
+        $extra = (string) apply_filters( 'delonixpe_admin_bar_readiness_footer', '', $r, $this->current_url(), delonixpe_current_device_bucket() );
+        return '<div class="delonixpe-ab-readiness ' . $cls . '">'
+            . '<span class="delonixpe-ab-readiness-title">' . esc_html( $headline ) . '</span>'
+            . '<span class="delonixpe-ab-bar"><span style="width:' . esc_attr( (string) $pct ) . '%"></span></span>'
+            . $meta_lines
+            . $extra
+            . '</div>';
+    }
+
     /** Admin-bar styling for the icon, status dot and inline URL form. */
     public function styles() {
         if ( ! function_exists( 'is_admin_bar_showing' ) || ! is_admin_bar_showing() || ! current_user_can( self::CAPABILITY ) ) {
@@ -137,10 +262,25 @@ class DELONIXPE_Admin_Bar {
             . $m . ' .delonixpe-ab-dot{flex:none;width:7px;height:7px;border-radius:50%;background:#f0b849}'
             . $m . ' .delonixpe-ab-dot.is-on{background:#2fbf71;box-shadow:0 0 0 2px rgba(47,191,113,.25)}'
             . $m . ' .delonixpe-ab-done{padding:0 7px;border-radius:9px;background:#2fbf71;color:#fff;font-size:11px;line-height:18px}'
+            . $m . ' .delonixpe-ab-pct{padding:0 7px;border-radius:9px;font-size:11px;font-weight:600;line-height:18px;letter-spacing:.01em}'
+            . $m . ' .delonixpe-ab-pct.is-full{background:rgba(47,191,113,.2);color:#5ce096}'
+            . $m . ' .delonixpe-ab-pct.is-partial{background:rgba(240,184,73,.2);color:#f5c96b}'
+            . $m . ' .delonixpe-ab-pct.is-miss{background:rgba(167,170,173,.18);color:#c3c4c7}'
             // Dropdown: one width, one padding rhythm.
-            . $m . ' .ab-sub-wrapper{min-width:280px}'
+            . $m . ' .ab-sub-wrapper{min-width:290px}'
             . $m . ' .ab-submenu{padding:6px 0}'
             . $m . ' .ab-submenu .ab-item{height:auto!important;padding:6px 14px!important;line-height:20px!important;white-space:nowrap}'
+            . $m . ' #wp-admin-bar-delonixpe-page-readiness{margin:0 0 6px;padding:0 0 8px;border-bottom:1px solid #3c434a}'
+            . $m . ' #wp-admin-bar-delonixpe-page-readiness>.ab-item{white-space:normal!important;cursor:default}'
+            . $m . ' #wp-admin-bar-delonixpe-page-readiness:hover>.ab-item{background:none!important}'
+            . '#wpadminbar .delonixpe-ab-readiness{display:flex;flex-direction:column;gap:5px}'
+            . '#wpadminbar .delonixpe-ab-readiness-title{font-size:12px!important;font-weight:600;line-height:16px!important;color:#f0f0f1!important}'
+            . '#wpadminbar .delonixpe-ab-readiness.is-full .delonixpe-ab-readiness-title{color:#5ce096!important}'
+            . '#wpadminbar .delonixpe-ab-readiness.is-partial .delonixpe-ab-readiness-title{color:#f5c96b!important}'
+            . '#wpadminbar .delonixpe-ab-bar{display:block;height:4px;border-radius:2px;background:#3c434a;overflow:hidden}'
+            . '#wpadminbar .delonixpe-ab-bar>span{display:block;height:100%;background:#2fbf71;border-radius:2px}'
+            . '#wpadminbar .delonixpe-ab-readiness.is-partial .delonixpe-ab-bar>span{background:#f0b849}'
+            . '#wpadminbar .delonixpe-ab-readiness-meta{font-size:11px!important;line-height:15px!important;color:#a7aaad!important}'
             . $m . ' #wp-admin-bar-delonixpe-pages{border-top:1px solid #3c434a}'
             // Inline URL form.
             . $m . ' #wp-admin-bar-delonixpe-purge-any{margin:2px 0 6px;padding:0 0 8px;border-bottom:1px solid #3c434a}'
